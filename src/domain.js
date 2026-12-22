@@ -1,3 +1,5 @@
+import { isCalendarDate } from './calendar.js';
+
 export const areas = {
   financas: { label: 'Finanças', icon: '◈', description: 'Enxergue suas receitas e seus gastos.' },
   casamento: { label: 'Casamento', icon: '♡', description: 'Planejem cada detalhe juntos.' },
@@ -26,17 +28,54 @@ export function currency(cents) {
   return (amount < 0n ? '-' : '') + parts.map((part) => part.type === 'fraction' ? fraction : part.value).join('');
 }
 
+export function financialCents(value) {
+  let cents;
+  if (typeof value === 'number' && Number.isSafeInteger(value)) cents = BigInt(value);
+  else if (typeof value === 'bigint') cents = value;
+  else if (typeof value === 'string' && /^[0-9]{1,13}$/.test(value)) cents = BigInt(value);
+  else return null;
+  return cents > 0n && cents <= 9000000000000n ? cents : null;
+}
+
+export function entryAmountLabel(entry) {
+  if (entry.amount_cents == null && entry.kind !== 'receita' && entry.kind !== 'despesa') return null;
+  const cents = financialCents(entry.amount_cents);
+  if (cents === null) return 'Valor indisponível';
+  return `${entry.kind === 'despesa' ? '−' : '+'}${currency(cents)}`;
+}
+
 export function totals(entries, month) {
-  return entries.filter((entry) => entry.entry_date?.startsWith(month))
+  return entries.filter((entry) => isCalendarDate(entry.entry_date) && entry.entry_date.slice(0, 7) === month)
     .reduce((sum, entry) => {
-      if (entry.kind === 'receita') sum.income += BigInt(entry.amount_cents);
-      if (entry.kind === 'despesa') sum.expense += BigInt(entry.amount_cents);
+      const field = entry.kind === 'receita' ? 'income' : entry.kind === 'despesa' ? 'expense' : null;
+      if (field) {
+        const cents = financialCents(entry.amount_cents);
+        if (cents === null) sum[field] = null;
+        else if (sum[field] !== null) sum[field] += cents;
+      }
       return sum;
     }, { income: 0n, expense: 0n });
 }
 
+export function financialEntriesWithoutValidDate(entries) {
+  const groups = {
+    receita: { count: 0, amount: 0n },
+    despesa: { count: 0, amount: 0n },
+  };
+  for (const entry of entries) {
+    if (!entry || !Object.hasOwn(groups, entry.kind) || isCalendarDate(entry.entry_date)) continue;
+    const group = groups[entry.kind];
+    group.count += 1;
+    const cents = financialCents(entry.amount_cents);
+    if (cents === null) group.amount = null;
+    else if (group.amount !== null) group.amount += cents;
+  }
+  return groups;
+}
+
 export function localDate() {
   const now = new Date();
-  const offset = now.getTimezoneOffset() * 60000;
-  return new Date(now.getTime() - offset).toISOString().slice(0, 10);
+  const year = now.getFullYear();
+  if (!Number.isInteger(year) || year < 1 || year > 9999) return '';
+  return `${String(year).padStart(4, '0')}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }

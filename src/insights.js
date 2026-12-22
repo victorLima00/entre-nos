@@ -1,5 +1,8 @@
+import { civilDateOrdinal, isCalendarDate } from './calendar.js';
+import { financialCents } from './domain.js';
+
 function monthOf(entry, month, kind) {
-  return entry.kind === kind && entry.entry_date?.slice(0, 7) === month;
+  return entry.kind === kind && isCalendarDate(entry.entry_date) && entry.entry_date.slice(0, 7) === month;
 }
 
 export function previousMonth(month) {
@@ -12,8 +15,10 @@ export function expensesBy(entries, month, field) {
   const groups = new Map();
   for (const entry of entries) {
     if (!monthOf(entry, month, 'despesa')) continue;
+    const cents = financialCents(entry.amount_cents);
+    if (cents === null) return null;
     const label = field === 'entry_date' ? entry.entry_date : entry.category?.trim() || 'Sem categoria';
-    groups.set(label, (groups.get(label) || 0n) + BigInt(entry.amount_cents));
+    groups.set(label, (groups.get(label) || 0n) + cents);
   }
   return [...groups].map(([label, amount]) => ({ label, amount }))
     .sort((a, b) => field === 'entry_date' ? a.label.localeCompare(b.label) : (a.amount === b.amount ? a.label.localeCompare(b.label, 'pt-BR') : a.amount > b.amount ? -1 : 1));
@@ -27,15 +32,17 @@ export function percentage(part, total) {
 export function taskSummary(entries, today) {
   const tasks = entries.filter((entry) => entry.kind === 'tarefa');
   const pending = tasks.filter((entry) => !entry.done);
-  const overdue = pending.filter((entry) => entry.entry_date && entry.entry_date < today);
-  return { total: tasks.length, completed: tasks.length - pending.length, pending: pending.length, overdue: overdue.length };
+  const overdue = isCalendarDate(today)
+    ? pending.filter((entry) => isCalendarDate(entry.entry_date) && entry.entry_date < today).length
+    : null;
+  return { total: tasks.length, completed: tasks.length - pending.length, pending: pending.length, overdue };
 }
 
 export function upcomingTasks(entries, today, days = 7) {
-  const limit = new Date(`${today}T00:00:00Z`);
-  limit.setUTCDate(limit.getUTCDate() + days - 1);
-  const lastDay = limit.toISOString().slice(0, 10);
-  return entries.filter((entry) => entry.kind === 'tarefa' && !entry.done && entry.entry_date && entry.entry_date <= lastDay)
+  const todayOrdinal = civilDateOrdinal(today);
+  if (todayOrdinal === null) return null;
+  return entries.filter((entry) => entry.kind === 'tarefa' && !entry.done
+    && isCalendarDate(entry.entry_date) && civilDateOrdinal(entry.entry_date) - todayOrdinal < days)
     .sort((a, b) => a.entry_date.localeCompare(b.entry_date) || a.title.localeCompare(b.title, 'pt-BR'));
 }
 
@@ -71,12 +78,23 @@ function csvText(value) {
   return `"${text.replace(/"/g, '""')}"`;
 }
 
+export class InvalidCsvFinancialValue extends Error {
+  constructor() {
+    super('Não foi possível exportar o CSV: há lançamento financeiro com valor inválido. Nenhum arquivo foi baixado.');
+  }
+}
+
 export function entriesCsv(entries) {
   const headers = ['Área', 'Tipo', 'Título', 'Categoria', 'Data', 'Valor em reais', 'Concluída', 'Observações'];
-  const rows = entries.map((entry) => [
-    entry.area, entry.kind, entry.title, entry.category, entry.entry_date,
-    entry.amount_cents == null ? '' : (Number(entry.amount_cents) / 100).toFixed(2).replace('.', ','),
-    entry.kind === 'tarefa' ? (entry.done ? 'Sim' : 'Não') : '', entry.details,
-  ]);
+  const rows = entries.map((entry) => {
+    let amount = '';
+    if (entry.kind === 'receita' || entry.kind === 'despesa') {
+      const cents = financialCents(entry.amount_cents);
+      if (cents === null) throw new InvalidCsvFinancialValue();
+      amount = `${cents / 100n},${String(cents % 100n).padStart(2, '0')}`;
+    }
+    return [entry.area, entry.kind, entry.title, entry.category, entry.entry_date,
+      amount, entry.kind === 'tarefa' ? (entry.done ? 'Sim' : 'Não') : '', entry.details];
+  });
   return '\uFEFF' + [headers, ...rows].map((row) => row.map(csvText).join(';')).join('\r\n');
 }

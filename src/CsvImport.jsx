@@ -1,13 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { forwardRef, useImperativeHandle, useMemo, useState } from 'react';
 import { currency } from './domain.js';
 import { markCsvDuplicates, MAX_CSV_BYTES, MAX_CSV_ROWS, parseImportCsv } from './csvImport.js';
 
-export default function CsvImport(props) {
+const CsvImport = forwardRef(function CsvImport(props, ref) {
   // Uma prévia revisada em outro espaço ou por outro usuário não pode ser reaproveitada.
-  return <CsvImportReview key={JSON.stringify([props.spaceId, props.userId])} {...props} />;
-}
+  return <CsvImportReview key={JSON.stringify([props.spaceId, props.userId])} {...props} ref={ref} />;
+});
 
-function CsvImportReview({ existingEntries, spaceId, userId, disabled, onImport }) {
+export default CsvImport;
+
+const CsvImportReview = forwardRef(function CsvImportReview({ existingEntries, spaceId, userId, disabled, onImport }, ref) {
   const [preview, setPreview] = useState(null);
   const [selected, setSelected] = useState(new Set());
   const [reading, setReading] = useState(false);
@@ -20,6 +22,10 @@ function CsvImportReview({ existingEntries, spaceId, userId, disabled, onImport 
   const invalidCount = rows.filter((row) => row.errors.length > 0).length;
   const eligible = rows.filter((row) => row.entry && !row.duplicate);
   const chosen = eligible.filter((row) => selected.has(row.line));
+
+  useImperativeHandle(ref, () => ({
+    hasUnsavedChanges: () => Boolean(preview || reading || importing),
+  }));
 
   async function loadFile(event) {
     const file = event.target.files?.[0];
@@ -121,4 +127,4 @@ function CsvImportReview({ existingEntries, spaceId, userId, disabled, onImport 
       </button>
     </>}
   </section>;
-}
+});

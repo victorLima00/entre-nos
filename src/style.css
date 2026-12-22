@@ -87,6 +87,16 @@ nav{margin-top:12px;display:flex;flex-direction:column;gap:4px}
 .insight-list li{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:8px 0;border-bottom:1px solid #edf1ec;font-size:.8rem}
 .insight-list li span{overflow-wrap:anywhere;min-width:0}
 .insight-list li strong{font-size:.75rem;text-align:right}
+.pending-panel{margin-bottom:20px}
+.pending-panel>h2{margin:8px 0}
+.pending-panel>p,.pending-group>p{font-size:.8rem;color:#788b7d}
+.pending-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px;margin-top:18px}
+.pending-group h3{margin-bottom:8px}
+.pending-group ul{list-style:none;padding:0;margin:0}
+.pending-group li+li{border-top:1px solid #edf1ec}
+.pending-task{width:100%;display:flex;flex-direction:column;gap:4px;text-align:left;background:transparent;color:#315b4c;padding:9px 0;overflow-wrap:anywhere}
+.pending-task span{font-size:.75rem;color:#788b7d;font-weight:400}
+.entry-highlight{outline:2px solid #668c6e;outline-offset:4px;border-radius:4px}
 .filters{display:grid;grid-template-columns:2fr 1fr 1fr;gap:10px;margin-top:20px}
 .workspace-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(270px,.8fr);gap:20px;align-items:start}
 .section-title h2,.form-card h2{margin-top:7px}

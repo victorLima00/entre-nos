@@ -47,6 +47,8 @@ A recuperação de senha por e-mail foi implementada localmente e exercitada com
 
 A exportação manual de tarefas para calendário foi acrescentada às quatro áreas. A geração do arquivo foi verificada com dados fictícios, mas a importação em calendário externo não foi validada e não existe sincronização. Trabalho permanece em 0,5; a estimativa global continua em 5,0/10.
 
+A fila transversal reúne tarefas pendentes carregadas das quatro áreas de um espaço e permite localizar o registro escolhido. Foram executados testes locais e um fluxo em navegador com dados fictícios; não há aceite de usuários nem validação do Supabase real. É uma melhoria de navegação sobre recursos de acompanhamento existentes, sem justificativa para alterar a faixa ou afirmar valor percebido. A estimativa permanece **5,0/10**.
+
 ## Métrica de evolução e próximos ciclos
 
 Reavaliar a tabela após cada ciclo com evidência por dimensão: teste automatizado, teste de interface, teste de permissão quando aplicável e aceitação dos usuários. Comparar a pontuação com a linha de base sem alterar pesos retroativamente. Acompanhar também taxa de sucesso das tarefas escolhidas, tempo de localização de um lançamento e quantidade de falhas de recuperação em testes; não há medições de uso reais ainda.

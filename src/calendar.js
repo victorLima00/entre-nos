@@ -21,6 +21,18 @@ export function isCalendarDate(value) {
   return Boolean(parts && day >= 1 && day <= daysInMonth(parts.year, parts.month));
 }
 
+// Ordinal gregoriano; não interpreta a data civil como instante.
+export function civilDateOrdinal(date) {
+  if (!isCalendarDate(date)) return null;
+  let [year, month, day] = date.split('-').map(Number);
+  if (month <= 2) year -= 1;
+  const era = Math.floor(year / 400);
+  const yearOfEra = year - era * 400;
+  const shiftedMonth = month + (month > 2 ? -3 : 9);
+  const dayOfYear = Math.floor((153 * shiftedMonth + 2) / 5) + day - 1;
+  return era * 146097 + yearOfEra * 365 + Math.floor(yearOfEra / 4) - Math.floor(yearOfEra / 100) + dayOfYear;
+}
+
 export function shiftMonth(month, direction) {
   const parts = parseMonth(month);
   if (!parts || (direction !== -1 && direction !== 1)) return null;

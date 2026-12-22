@@ -1,31 +1,76 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
   ACCOUNT_TYPES, archiveFinanceAccount, createFinanceAccount, loadFinanceAccounts,
   renameFinanceAccount, validateAccount,
 } from './financeAccounts.js';
 
-// Trocas de sessão, espaço ou cliente descartam dados e respostas anteriores.
-export default function FinanceAccounts(props) {
-  return <FinanceAccountsView key={JSON.stringify([props.spaceId, props.userId])} {...props} />;
+// Compartilhada entre instâncias na página, mas não entre recargas ou abas.
+const writeGuards = new Map();
+const guardListeners = new Set();
+
+function guardAt(client, spaceId, userId, create = false) {
+  let spaces = writeGuards.get(client);
+  if (!spaces && create) writeGuards.set(client, spaces = new Map());
+  let users = spaces?.get(spaceId);
+  if (!users && create) spaces.set(spaceId, users = new Map());
+  let guard = users?.get(userId);
+  if (!guard && create) users.set(userId, guard = { status: 'idle', token: null });
+  return guard || null;
 }
 
-function FinanceAccountsView({ client, spaceId, userId, canEdit, onAccountsChange }) {
+function publishGuard(guard) {
+  for (const listener of guardListeners) {
+    if (listener.guard === guard) listener.notify();
+  }
+}
+
+function clearGuard(guard, token) {
+  if (guard.token !== token) return;
+  guard.status = 'idle';
+  guard.token = null;
+  publishGuard(guard);
+}
+
+// Trocas de sessão, espaço ou cliente descartam dados e respostas anteriores.
+const FinanceAccounts = forwardRef(function FinanceAccounts(props, ref) {
+  return <FinanceAccountsView key={JSON.stringify([props.spaceId, props.userId])} {...props} ref={ref} />;
+});
+
+export default FinanceAccounts;
+
+const FinanceAccountsView = forwardRef(function FinanceAccountsView({ client, spaceId, userId, canEdit, onAccountsChange }, ref) {
   const [accounts, setAccounts] = useState([]);
   const [role, setRole] = useState(null);
   const [accessClient, setAccessClient] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [uncertain, setUncertain] = useState(false);
-  const [reviewed, setReviewed] = useState(false);
+  const [reviewed, setReviewed] = useState(null);
+  const [, setGuardRevision] = useState(0);
   const [draft, setDraft] = useState({ name: '', type: 'dinheiro', institution: '' });
   const [editing, setEditing] = useState(null);
   const [editName, setEditName] = useState('');
   const [archiving, setArchiving] = useState(null);
   const alive = useRef(false);
-  const locked = useRef(false);
   const generation = useRef(0);
+  const subscriber = useRef(null);
+  const guard = guardAt(client, spaceId, userId);
+  const busy = guard?.status === 'inFlight';
+  const uncertain = guard?.status === 'uncertain';
+
+  useImperativeHandle(ref, () => ({
+    isNavigationBlocked: () => {
+      const current = guardAt(client, spaceId, userId);
+      return current?.status === 'inFlight' || current?.status === 'uncertain';
+    },
+    hasUnsavedChanges: () => {
+      const account = accounts.find((item) => item.id === editing);
+      const current = guardAt(client, spaceId, userId);
+      return Boolean((current && current.status !== 'idle') ||
+        draft.name !== '' || draft.type !== 'dinheiro' || draft.institution !== '' ||
+        (editing !== null && (!account || editName !== account.name)));
+    },
+  }));
 
   async function refresh() {
     const request = ++generation.current;
@@ -53,18 +98,27 @@ function FinanceAccountsView({ client, spaceId, userId, canEdit, onAccountsChang
 
   useEffect(() => {
     alive.current = true;
+    const subscription = {
+      guard: guardAt(client, spaceId, userId, true),
+      notify: () => setGuardRevision((revision) => revision + 1),
+      refresh: () => refresh(),
+    };
+    subscriber.current = subscription;
+    guardListeners.add(subscription);
     setRole(null);
     setAccounts([]);
     setDraft({ name: '', type: 'dinheiro', institution: '' });
     setEditing(null);
     setArchiving(null);
-    setUncertain(false);
-    setReviewed(false);
+    setReviewed(null);
     setNotice('');
-    setBusy(false);
-    locked.current = false;
     refresh();
-    return () => { alive.current = false; generation.current += 1; };
+    return () => {
+      alive.current = false;
+      generation.current += 1;
+      guardListeners.delete(subscription);
+      if (subscriber.current === subscription) subscriber.current = null;
+    };
   }, [client, spaceId, userId]);
 
   const hasAccess = Boolean(role && accessClient === client);
@@ -72,9 +126,13 @@ function FinanceAccountsView({ client, spaceId, userId, canEdit, onAccountsChang
   const disabled = !writable || loading || busy || uncertain;
 
   async function write(action, operation) {
-    if (disabled || locked.current) return;
-    locked.current = true;
-    setBusy(true);
+    if (disabled) return;
+    const current = guardAt(client, spaceId, userId, true);
+    if (current.status !== 'idle') return;
+    const token = {};
+    current.status = 'inFlight';
+    current.token = token;
+    publishGuard(current);
     setError('');
     setNotice('');
     const request = generation.current;
@@ -83,26 +141,37 @@ function FinanceAccountsView({ client, spaceId, userId, canEdit, onAccountsChang
       account = await operation();
       if (!account) throw new Error('Resposta vazia.');
     } catch {
+      if (current.token === token) {
+        current.status = 'uncertain';
+        publishGuard(current);
+      }
       if (alive.current && request === generation.current) {
         setError('Operação não confirmada. Confira a lista antes de tentar novamente; o resultado pode ser desconhecido.');
-        setUncertain(true);
-        setReviewed(false);
-        locked.current = false;
-        setBusy(false);
+        setReviewed(null);
       }
       return;
     }
-    if (!alive.current || request !== generation.current) return;
-    if (action === 'created') setDraft({ name: '', type: 'dinheiro', institution: '' });
-    if (action === 'renamed') setEditing(null);
-    if (action === 'archived') setArchiving(null);
-    setNotice('Alteração confirmada.');
-    onAccountsChange?.({ action, account, spaceId });
-    const loaded = await refresh();
-    if (!alive.current || request + 1 !== generation.current) return;
-    if (alive.current && !loaded) setNotice('Alteração confirmada, mas não foi possível atualizar a lista.');
-    locked.current = false;
-    if (alive.current) setBusy(false);
+    try {
+      const active = alive.current && request === generation.current;
+      if (active) {
+        if (action === 'created') setDraft({ name: '', type: 'dinheiro', institution: '' });
+        if (action === 'renamed') setEditing(null);
+        if (action === 'archived') setArchiving(null);
+        setNotice('Alteração confirmada.');
+        onAccountsChange?.({ action, account, spaceId });
+      }
+      // Outras instâncias podem ter carregado antes da confirmação tardia.
+      const otherRefreshes = [...guardListeners]
+        .filter((listener) => listener.guard === current && (!active || listener !== subscriber.current))
+        .map((listener) => listener.refresh());
+      const ownRefresh = active ? refresh() : null;
+      const [loaded] = await Promise.all([ownRefresh, ...otherRefreshes]);
+      if (active && alive.current && request + 1 === generation.current && !loaded) {
+        setNotice('Alteração confirmada, mas não foi possível atualizar a lista.');
+      }
+    } finally {
+      clearGuard(current, token);
+    }
   }
 
   function create(event) {
@@ -129,11 +198,15 @@ function FinanceAccountsView({ client, spaceId, userId, canEdit, onAccountsChang
       {uncertain && <div>
         <p>Recarregue e confira a lista. A operação anterior ainda pode ser concluída depois da consulta; não há garantia de que repetir seja seguro.</p>
         <button type="button" disabled={loading || busy} onClick={async () => {
-          if (await refresh()) setReviewed(true);
+          const pending = guardAt(client, spaceId, userId);
+          const token = pending?.token;
+          if (pending?.status === 'uncertain' && await refresh()
+            && pending.status === 'uncertain' && pending.token === token) setReviewed(token);
         }}>Recarregar para conferir</button>
-        {reviewed && <button type="button" disabled={loading || busy} onClick={() => {
-          setUncertain(false);
-          setReviewed(false);
+        {reviewed && reviewed === guard?.token && <button type="button" disabled={loading || busy} onClick={() => {
+          const pending = guardAt(client, spaceId, userId);
+          if (pending?.status === 'uncertain' && pending.token === reviewed) clearGuard(pending, reviewed);
+          setReviewed(null);
           setError('');
         }}>Conferi e quero liberar nova tentativa</button>}
       </div>}
@@ -174,4 +247,4 @@ function FinanceAccountsView({ client, spaceId, userId, canEdit, onAccountsChang
       </ul>
     </>}
   </section>;
-}
+});

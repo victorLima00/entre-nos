@@ -1,9 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createClient } from '@supabase/supabase-js';
-import { areas, currency, localDate, parseMoney, publicKey, totals } from './domain.js';
-import { entriesCsv, filterEntries } from './insights.js';
+import { areas, currency, entryAmountLabel, financialCents, localDate, parseMoney, publicKey, totals } from './domain.js';
+import { isCalendarDate } from './calendar.js';
+import { entriesCsv, filterEntries, InvalidCsvFinancialValue } from './insights.js';
 import AreaOverview from './AreaOverview.jsx';
+import FinancialDateWarning from './FinancialDateWarning.jsx';
+import PendingTasks from './PendingTasks.jsx';
+import { pendingDataReady, planPendingNavigation, validateEntriesSpace, watchCivilDay } from './pendingTasks.js';
 import CsvImport from './CsvImport.jsx';
 import { markCsvDuplicates } from './csvImport.js';
 import MonthlyCalendar from './MonthlyCalendar.jsx';
@@ -42,6 +46,7 @@ async function allEntries(spaceId) {
     if (cursor) query = query.gt('id', cursor);
     const { data, error } = await query;
     if (error) throw error;
+    validateEntriesSpace(data, spaceId);
     if (!data.length) return rows;
     rows.push(...data);
     cursor = data[data.length - 1].id;
@@ -161,6 +166,7 @@ function App() {
   const [entriesStatus, setEntriesStatus] = useState('idle');
   const [dataSpaceId, setDataSpaceId] = useState('');
   const [dataUserId, setDataUserId] = useState('');
+  const [dataContext, setDataContext] = useState(null);
   const [members, setMembers] = useState([]);
   const [pendingInvites, setPendingInvites] = useState([]);
   const [version, setVersion] = useState(0);
@@ -176,13 +182,23 @@ function App() {
   const [editing, setEditing] = useState(null);
   const [filters, setFilters] = useState({ query: '', kind: 'todos', status: 'todos' });
   const [form, setForm] = useState({ kind: 'despesa', title: '', category: '', details: '', entry_date: localDate(), amount: '', finance_account_id: '' });
+  const formBaseline = useRef(form);
+  const [pendingTarget, setPendingTarget] = useState(null);
+  const entryNodes = useRef(new Map());
+  const csvImportRef = useRef(null);
+  const financeAccountsRef = useRef(null);
   const [accountVersion, setAccountVersion] = useState(0);
   const [accountsState, setAccountsState] = useState({ status: 'idle', spaceId: '', userId: '', items: [] });
+  const [today, setToday] = useState(localDate);
   const contextRef = useRef({ spaceId, userId: session?.user?.id });
   const contextGeneration = useRef(0);
   contextRef.current = { spaceId, userId: session?.user?.id };
   const active = spaces.find((space) => space.id === spaceId);
   const canEdit = active && active.role !== 'viewer';
+  const entriesReady = pendingDataReady({ active, session, status: entriesStatus, spaceId, dataSpaceId,
+    dataUserId, dataContext, version, generation: contextGeneration.current, loading });
+  const entriesMounted = Boolean(active && session && dataSpaceId === spaceId && dataUserId === session.user.id
+    && dataContext?.generation === contextGeneration.current);
   const refresh = () => setVersion((value) => value + 1);
   function changeSpace(nextSpace) {
     if (contextRef.current.spaceId !== nextSpace) {
@@ -250,9 +266,13 @@ function App() {
   }, [session, version]);
 
   useEffect(() => {
-    setEntries([]); setMembers([]); setPendingInvites([]); setEntriesStatus('idle'); setDataSpaceId(''); setDataUserId('');
+    if (!session || dataSpaceId !== spaceId || dataUserId !== session.user.id || dataContext?.generation !== contextGeneration.current) {
+      setEntries([]); setMembers([]); setPendingInvites([]); setDataSpaceId(''); setDataUserId(''); setDataContext(null);
+    }
+    setEntriesStatus('idle');
     if (!session || !spaceId) return;
     let current = true;
+    const generation = contextGeneration.current;
     async function load() {
       setLoading(true); setEntriesStatus('loading');
       try {
@@ -263,7 +283,7 @@ function App() {
         ]);
         if (membershipResult.error) throw membershipResult.error;
         if (invitationResult.error) throw invitationResult.error;
-        if (current) { setEntries(loaded); setMembers(membershipResult.data); setPendingInvites(invitationResult.data); setDataSpaceId(spaceId); setDataUserId(session.user.id); setEntriesStatus('ready'); }
+        if (current) { setEntries(loaded); setMembers(membershipResult.data); setPendingInvites(invitationResult.data); setDataSpaceId(spaceId); setDataUserId(session.user.id); setDataContext({ session, version, generation }); setEntriesStatus('ready'); }
       } catch (loadError) {
         if (current) { setError(messageOf(loadError)); setEntriesStatus('error'); }
       } finally {
@@ -286,9 +306,72 @@ function App() {
     return () => { current = false; };
   }, [session, spaceId, area, accountVersion]);
 
+  useEffect(() => {
+    if (!entriesReady || !pendingTarget || pendingTarget.spaceId !== spaceId
+      || pendingTarget.userId !== session?.user?.id || pendingTarget.generation !== contextGeneration.current
+      || pendingTarget.area !== area) return;
+    const node = entryNodes.current.get(pendingTarget.id);
+    if (node) {
+      node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      node.focus({ preventScroll: true });
+    } else setError('Esta tarefa não está disponível nos dados carregados.');
+  }, [pendingTarget, entriesReady, spaceId, session, area]);
+
+  useEffect(() => watchCivilDay({
+    now: () => new Date(), schedule: (callback, delay) => window.setTimeout(callback, delay),
+    cancel: (timer) => window.clearTimeout(timer), document, window, update: setToday,
+  }), []);
+
+  useEffect(() => {
+    if (!month && isCalendarDate(today)) setMonth(today.slice(0, 7));
+  }, [month, today]);
+
   function resetForm(nextArea = area) {
     setEditing(null);
-    setForm({ kind: nextArea === 'financas' ? 'despesa' : 'tarefa', title: '', category: '', details: '', entry_date: nextArea === 'financas' ? localDate() : '', amount: '', finance_account_id: '' });
+    const empty = { kind: nextArea === 'financas' ? 'despesa' : 'tarefa', title: '', category: '', details: '', entry_date: nextArea === 'financas' ? localDate() : '', amount: '', finance_account_id: '' };
+    formBaseline.current = empty;
+    setForm(empty);
+  }
+  function financeNavigationBlocked() {
+    if (area !== 'financas' || !financeAccountsRef.current?.isNavigationBlocked()) return false;
+    setError('Há uma operação de conta em andamento ou com resultado incerto. Confira e resolva seu estado antes de sair de Finanças.');
+    return true;
+  }
+  function hasOtherDrafts() {
+    return area === 'financas' && (Boolean(csvImportRef.current?.hasUnsavedChanges()) || Boolean(financeAccountsRef.current?.hasUnsavedChanges()));
+  }
+  function hasFormChanges() {
+    return ['kind', 'title', 'category', 'details', 'entry_date', 'amount', 'finance_account_id']
+      .some((key) => (form[key] ?? '') !== (formBaseline.current[key] ?? ''));
+  }
+  function canNavigateArea(nextArea) {
+    if (nextArea !== area && financeNavigationBlocked()) return false;
+    return !(hasFormChanges() || (nextArea !== area && hasOtherDrafts()))
+      || window.confirm('Ao mudar de área, edições e rascunhos abertos serão descartados. Deseja continuar?');
+  }
+  function canChangeContext() {
+    if (financeNavigationBlocked()) return false;
+    return !(hasFormChanges() || hasOtherDrafts())
+      || window.confirm('Ao sair deste espaço, edições e rascunhos abertos serão descartados. Deseja continuar?');
+  }
+  function navigatePending(id) {
+    const contextCurrent = () => contextRef.current.spaceId === spaceId
+      && contextRef.current.userId === session.user.id && contextGeneration.current === dataContext?.generation;
+    if (!entriesReady || busy || !contextCurrent()) return;
+    const entry = entries.find((item) => item.id === id && item.space_id === spaceId && item.kind === 'tarefa' && item.done === false && Object.hasOwn(areas, item.area));
+    if (!entry) { setError('Esta tarefa não está disponível nos dados carregados.'); return; }
+    if (entry.area !== area && financeNavigationBlocked()) return;
+    const target = planPendingNavigation({ entries, id, area, spaceId, form, baseline: formBaseline.current,
+      otherDraftsPossible: hasOtherDrafts(),
+      confirmDiscard: () => window.confirm('Ao mudar de área, edições e rascunhos abertos serão descartados. Deseja continuar?') });
+    if (!target || !contextCurrent()) return;
+    const hidden = !filterEntries([entry], filters).length;
+    if (target.resetForm) { setArea(target.area); resetForm(target.area); }
+    if (target.resetForm || hidden) {
+      setFilters({ query: '', kind: 'todos', status: 'todos' });
+      if (hidden) setNotice('Filtros limpos para mostrar a tarefa selecionada.');
+    }
+    setPendingTarget({ ...target, spaceId, userId: session.user.id, generation: contextGeneration.current });
   }
   async function perform(action, success) {
     setBusy(true); setError(''); setNotice('');
@@ -303,6 +386,7 @@ function App() {
 
   async function createSpace(event) {
     event.preventDefault();
+    if (!canChangeContext()) return;
     await perform(async () => {
       const id = check(await client.rpc('create_space', { space_name: spaceName }));
       setSpaceName(''); changeSpace(id); resetForm();
@@ -347,8 +431,17 @@ function App() {
     }, editing ? 'Registro atualizado.' : 'Registro salvo.');
   }
   function editEntry(entry) {
+    const financial = entry.kind === 'receita' || entry.kind === 'despesa';
+    const cents = financial ? financialCents(entry.amount_cents) : null;
+    if (financial && cents === null) {
+      setError('Não é possível editar este lançamento: o valor está indisponível ou é inválido.');
+      return;
+    }
     setEditing(entry.id);
-    setForm({ ...entry, entry_date: entry.entry_date || '', amount: entry.amount_cents ? (Number(entry.amount_cents) / 100).toFixed(2).replace('.', ',') : '', finance_account_id: entry.finance_account_id || '' });
+    const amount = cents === null ? '' : `${cents / 100n},${String(cents % 100n).padStart(2, '0')}`;
+    const edited = { ...entry, entry_date: isCalendarDate(entry.entry_date) ? entry.entry_date : '', amount, finance_account_id: entry.finance_account_id || '' };
+    formBaseline.current = edited;
+    setForm(edited);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
   async function deleteEntry(entry) {
@@ -393,31 +486,41 @@ function App() {
   function exportSpace() {
     download(JSON.stringify({ format: 'entre-nos-entries-v1', exported_at: new Date().toISOString(), space_name: active.name, entries }, null, 2), 'application/json', 'json');
   }
+  function exportCsv() {
+    setError(''); setNotice('');
+    try {
+      download(entriesCsv(entries), 'text/csv;charset=utf-8', 'csv');
+    } catch (exportError) {
+      setError(exportError instanceof InvalidCsvFinancialValue ? exportError.message : 'Não foi possível exportar o CSV.');
+    }
+  }
 
   if (!client) return <Setup />;
   if (authState.loading || authState.recovery === 'pending') return <main className="center" role="status">Carregando…</main>;
   if (authState.recovery !== 'none') return <Recovery state={authState} controller={recoveryController.current} />;
   if (!session) return <Auth sessionError={authState.recoveryError || error} sessionNotice={authState.notice} />;
 
-  const areaEntries = entries.filter((entry) => entry.area === area);
+  const areaEntries = entries.filter((entry) => entry.space_id === spaceId && entry.area === area);
   const displayed = filterEntries(areaEntries, filters)
-    .sort((a, b) => (b.entry_date || b.created_at).localeCompare(a.entry_date || a.created_at));
+    .sort((a, b) => String(typeof b.entry_date === 'string' && b.entry_date ? b.entry_date : b.created_at ?? '')
+      .localeCompare(String(typeof a.entry_date === 'string' && a.entry_date ? a.entry_date : a.created_at ?? '')));
   const summary = totals(areaEntries, month);
+  const validMonth = typeof month === 'string' && isCalendarDate(`${month}-01`);
   return <div className="app">
     <aside className="sidebar">
       <div className="brand"><span className="brand-icon">✳</span><div><strong>entre nós</strong><small>seu espaço de planos</small></div></div>
       <p className="nav-label">ORGANIZAÇÃO</p>
       <nav>{Object.entries(areas).map(([id, item]) =>
-        <button key={id} disabled={busy} className={`nav-item ${area === id ? 'selected' : ''}`} onClick={() => { setArea(id); resetForm(id); setFilters({ query: '', kind: 'todos', status: 'todos' }); }}>
+        <button key={id} disabled={busy} className={`nav-item ${area === id ? 'selected' : ''}`} onClick={() => { if (!canNavigateArea(id)) return; setArea(id); resetForm(id); setFilters({ query: '', kind: 'todos', status: 'todos' }); }}>
           <span>{item.icon}</span>{item.label}
         </button>)}</nav>
       <div className="sidebar-bottom"><span className="nav-label">SUA CONTA</span><p className="account">{session.user.email}</p>
-        <button className="link" disabled={busy} onClick={() => perform(async () => { check(await client.auth.signOut()); })}>Sair</button></div>
+        <button className="link" disabled={busy} onClick={() => { if (canChangeContext()) perform(async () => { check(await client.auth.signOut()); }); }}>Sair</button></div>
     </aside>
     <main className="content">
       <header className="topbar"><div><span className="eyebrow">SEU ORGANIZADOR PESSOAL</span><h1>{areas[area].label}</h1>
         <p>{areas[area].description}</p></div><div className="space-picker">
-          <label>Espaço<select value={spaceId} disabled={busy} onChange={(e) => { changeSpace(e.target.value); setShowSharing(false); resetForm(); setFilters({ query: '', kind: 'todos', status: 'todos' }); }}>
+          <label>Espaço<select value={spaceId} disabled={busy} onChange={(e) => { if (e.target.value !== spaceId && !canChangeContext()) return; changeSpace(e.target.value); setShowSharing(false); resetForm(); setFilters({ query: '', kind: 'todos', status: 'todos' }); }}>
             {!spaces.length && <option value="">Nenhum espaço</option>}
             {spaces.map((space) => <option value={space.id} key={space.id}>{space.name} · {roleLabels[space.role]}</option>)}
           </select></label>
@@ -429,7 +532,7 @@ function App() {
       <section className="card space-section">
         <div><h2>Seus espaços</h2><p>Crie espaços separados para informações privadas e compartilhadas. O convite concede acesso a <strong>todas as áreas</strong> do espaço.</p></div>
         <form className="inline" onSubmit={createSpace}><input aria-label="Nome do novo espaço" placeholder="Ex.: Pessoal ou Nosso lar" maxLength="80" value={spaceName} onChange={(e) => setSpaceName(e.target.value)} required /><button disabled={busy}>Criar espaço</button></form>
-        {invitations.map((invite) => <div className="invite-row" key={invite.id}><span>Você recebeu um convite · {roleLabels[invite.role]}</span><button disabled={busy} onClick={() => perform(async () => {
+        {invitations.map((invite) => <div className="invite-row" key={invite.id}><span>Você recebeu um convite · {roleLabels[invite.role]}</span><button disabled={busy} onClick={() => canChangeContext() && perform(async () => {
           const id = check(await client.rpc('accept_invitation', { invitation_id: invite.id })); changeSpace(id); resetForm();
         }, 'Convite aceito.')}>Aceitar convite</button></div>)}
       </section>
@@ -449,23 +552,26 @@ function App() {
           }, 'Convite cancelado.')}>Cancelar</button></div>)}</>}
       </section>}
       {active && entriesStatus === 'error' && <p className="error">Não foi possível carregar os registros. Atualize a página para tentar novamente.</p>}
-      {active && entriesStatus === 'ready' && dataSpaceId === spaceId && dataUserId === session.user.id && <>
+      {entriesMounted && <div hidden={!entriesReady}>
+        <PendingTasks entries={entries} spaceId={spaceId} spaceName={active.name} onNavigate={navigatePending} disabled={busy} />
         <div className="export-row"><button className="secondary" onClick={exportSpace}>Exportar JSON do espaço</button>
-          <button className="secondary" onClick={() => download(entriesCsv(entries), 'text/csv;charset=utf-8', 'csv')}>Exportar CSV do espaço</button>
+          <button className="secondary" onClick={exportCsv}>Exportar CSV do espaço</button>
           <span>Registros carregados, sem criptografia; não inclui contas nem permissões e não é backup.</span></div>
         {area === 'financas' && <section className="financial-summary">
           <div className="summary-heading"><div><span className="eyebrow">VISÃO DO MÊS</span><h2>Um retrato das suas movimentações</h2></div>
             <label>Mês<input type="month" value={month} onChange={(e) => { if (e.target.value) setMonth(e.target.value); }} /></label></div>
-          <div className="metrics"><div className="metric"><span>Receitas registradas</span><strong>{currency(summary.income)}</strong></div>
-            <div className="metric"><span>Despesas registradas</span><strong>{currency(summary.expense)}</strong></div>
-            <div className="metric"><span>Diferença no mês</span><strong>{currency(summary.income - summary.expense)}</strong></div></div>
-          <p>Considera somente receitas e despesas lançadas neste espaço e mês. Não representa saldo bancário, patrimônio ou fatura.</p>
+          <FinancialDateWarning entries={areaEntries} />
+          {validMonth ? <div className="metrics"><div className="metric"><span>Receitas com data válida</span><strong>{summary.income === null ? 'Valor indisponível' : currency(summary.income)}</strong></div>
+            <div className="metric"><span>Despesas com data válida</span><strong>{summary.expense === null ? 'Valor indisponível' : currency(summary.expense)}</strong></div>
+            <div className="metric"><span>Diferença no mês</span><strong>{summary.income === null || summary.expense === null ? 'Valor indisponível' : currency(summary.income - summary.expense)}</strong></div></div> :
+            <p className="error" role="alert">Não foi possível determinar o mês. Escolha um mês válido.</p>}
+          <p>Considera somente receitas e despesas com data válida neste espaço e mês. Não representa saldo bancário, patrimônio ou fatura.</p>
         </section>}
-        {area === 'financas' && canEdit && <CsvImport existingEntries={entries} spaceId={spaceId} userId={session.user.id} disabled={busy} onImport={importEntries} />}
-        {area === 'financas' && financeAccountsEnabled && <FinanceAccounts client={client} spaceId={spaceId} userId={session.user.id} canEdit={canEdit}
+        {area === 'financas' && canEdit && <CsvImport ref={csvImportRef} existingEntries={entries} spaceId={spaceId} userId={session.user.id} disabled={busy} onImport={importEntries} />}
+        {area === 'financas' && financeAccountsEnabled && <FinanceAccounts ref={financeAccountsRef} client={client} spaceId={spaceId} userId={session.user.id} canEdit={canEdit}
           onAccountsChange={() => setAccountVersion((value) => value + 1)} />}
-        <AreaOverview area={area} entries={areaEntries} month={month} today={localDate()} />
-        <MonthlyCalendar key={`calendar-${spaceId}-${area}`} entries={areaEntries} area={area} today={localDate()} />
+        <AreaOverview area={area} entries={areaEntries} month={month} today={today} />
+        <MonthlyCalendar key={`calendar-${spaceId}-${area}`} entries={areaEntries} area={area} today={today} />
         <CalendarExport key={`calendar-export-${spaceId}-${area}`} entries={entries} spaceId={spaceId} area={area} disabled={busy || loading} />
         <div className="workspace-grid">
           <section className="card">
@@ -478,17 +584,18 @@ function App() {
               <label>Situação<select value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}><option value="todos">Todos</option><option value="pendente">Tarefas pendentes</option><option value="concluida">Tarefas concluídas</option></select></label>
             </div>
             {!displayed.length && <div className="empty"><span>✳</span><h3>{areaEntries.length ? 'Nenhum registro corresponde aos filtros.' : 'Um bom começo é por aqui.'}</h3><p>{areaEntries.length ? 'Ajuste a busca ou os filtros para ver outros registros.' : 'Adicione o primeiro registro para tirar seus planos do papel.'}</p></div>}
-            {displayed.map((entry) => <article className="entry" key={entry.id}>
+            {displayed.map((entry) => <article className={`entry ${pendingTarget?.id === entry.id && pendingTarget.area === area && pendingTarget.spaceId === spaceId && pendingTarget.userId === session.user.id && pendingTarget.generation === contextGeneration.current ? 'entry-highlight' : ''}`}
+              key={entry.id} tabIndex={-1} ref={(node) => { if (node) entryNodes.current.set(entry.id, node); else entryNodes.current.delete(entry.id); }}>
               <div className="entry-main"><span className={`entry-icon ${entry.kind}`}>{entry.kind === 'tarefa' ? '✓' : entry.kind === 'receita' ? '↗' : entry.kind === 'despesa' ? '↘' : '✎'}</span>
                 <div><h3 className={entry.done && entry.kind === 'tarefa' ? 'done' : ''}>{entry.title}</h3>
-                  <p>{kindLabels[entry.kind]}{entry.category ? ` · ${entry.category}` : ''}{entry.entry_date ? ` · ${entry.entry_date.split('-').reverse().join('/')}` : ''}</p>
+                  <p>{kindLabels[entry.kind]}{entry.category ? ` · ${entry.category}` : ''}{entry.entry_date == null || entry.entry_date === '' ? '' : isCalendarDate(entry.entry_date) ? ` · ${entry.entry_date.split('-').reverse().join('/')}` : ' · Data inválida'}</p>
                   {financeAccountsEnabled && area === 'financas' && (entry.kind === 'receita' || entry.kind === 'despesa') && <p>Conta: {!entry.finance_account_id
                     ? 'Sem conta'
                     : accountsState.spaceId === spaceId && accountsState.userId === session.user.id && accountsState.status === 'ready'
                       ? accountsState.items.find((account) => account.id === entry.finance_account_id)?.name || 'não encontrada'
                       : 'indisponível'}</p>}
                   {entry.details && <p className="entry-details">{entry.details}</p>}</div></div>
-              <div className="entry-actions">{entry.amount_cents && <strong>{entry.kind === 'despesa' ? '−' : '+'}{currency(Number(entry.amount_cents))}</strong>}
+              <div className="entry-actions">{entryAmountLabel(entry) !== null && <strong>{entryAmountLabel(entry)}</strong>}
                 {canEdit && <div>{entry.kind === 'tarefa' && <button className="link" disabled={busy} onClick={() => toggleEntry(entry)}>{entry.done ? 'Reabrir' : 'Concluir'}</button>}
                   <button className="link" onClick={() => editEntry(entry)}>Editar</button><button className="link danger" disabled={busy} onClick={() => deleteEntry(entry)}>Excluir</button></div>}</div>
             </article>)}
@@ -523,7 +630,7 @@ function App() {
             </form>}</section>
         </div>
         <p className="footnote">Esta é uma versão inicial. Importação OFX/PDF, recorrências, cartões, aprovações, anexos, investimentos e integrações ainda não estão disponíveis. Os painéis consideram somente este espaço e não alteram registros.</p>
-      </>}
+      </div>}
     </main>
   </div>;
 }
