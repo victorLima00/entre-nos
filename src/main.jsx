@@ -7,6 +7,7 @@ import AreaOverview from './AreaOverview.jsx';
 import CsvImport from './CsvImport.jsx';
 import { markCsvDuplicates } from './csvImport.js';
 import MonthlyCalendar from './MonthlyCalendar.jsx';
+import CalendarExport from './CalendarExport.jsx';
 import FinanceAccounts from './FinanceAccounts.jsx';
 import { loadFinanceAccounts } from './financeAccounts.js';
 import { clearRecoveryMarker, createRecoveryAuth, recoveryCallback, requestPasswordRecovery } from './passwordRecovery.js';
@@ -464,7 +465,8 @@ function App() {
         {area === 'financas' && financeAccountsEnabled && <FinanceAccounts client={client} spaceId={spaceId} userId={session.user.id} canEdit={canEdit}
           onAccountsChange={() => setAccountVersion((value) => value + 1)} />}
         <AreaOverview area={area} entries={areaEntries} month={month} today={localDate()} />
-        <MonthlyCalendar key={`${spaceId}-${area}`} entries={areaEntries} area={area} today={localDate()} />
+        <MonthlyCalendar key={`calendar-${spaceId}-${area}`} entries={areaEntries} area={area} today={localDate()} />
+        <CalendarExport key={`calendar-export-${spaceId}-${area}`} entries={entries} spaceId={spaceId} area={area} disabled={busy || loading} />
         <div className="workspace-grid">
           <section className="card">
             <div className="section-title"><div><span className="eyebrow">SEUS REGISTROS</span><h2>{area === 'financas' ? 'Movimentações e tarefas' : 'Planos e tarefas'}</h2></div><span className="tag">{displayed.length} registros</span></div>
