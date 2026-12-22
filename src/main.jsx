@@ -9,8 +9,10 @@ import { markCsvDuplicates } from './csvImport.js';
 import MonthlyCalendar from './MonthlyCalendar.jsx';
 import FinanceAccounts from './FinanceAccounts.jsx';
 import { loadFinanceAccounts } from './financeAccounts.js';
+import { clearRecoveryMarker, createRecoveryAuth, recoveryCallback, requestPasswordRecovery } from './passwordRecovery.js';
 import './style.css';
 
+const recoveryLanding = recoveryCallback(window.location, window.history);
 const url = import.meta.env.VITE_SUPABASE_URL;
 const key = publicKey({
   VITE_SUPABASE_PUBLISHABLE_KEY: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
@@ -54,8 +56,9 @@ function Setup() {
   </div></main>;
 }
 
-function Auth({ sessionError }) {
+function Auth({ sessionError, sessionNotice }) {
   const [signup, setSignup] = useState(false);
+  const [recover, setRecover] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -74,6 +77,15 @@ function Auth({ sessionError }) {
       setError(messageOf(authError));
     } finally { setBusy(false); }
   }
+  async function recoverPassword(event) {
+    event.preventDefault();
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const result = await requestPasswordRecovery(client.auth, email, window.location.origin, window.location.pathname);
+      setNotice(result.message);
+    } catch (recoveryError) { setError(recoveryError.message); }
+    finally { setBusy(false); }
+  }
   async function google() {
     setBusy(true); setError('');
     try {
@@ -87,25 +99,59 @@ function Auth({ sessionError }) {
     <div className="intro"><span className="eyebrow">ENTRE NÓS</span><h1>A vida acontece.<br />A gente organiza.</h1>
       <p>Seus planos, suas finanças e os próximos capítulos, em um só lugar.</p></div>
     <section className="card auth-card">
-      <span className="eyebrow">BEM-VINDO(A)</span><h2>{signup ? 'Crie sua conta' : 'Entre na sua conta'}</h2>
-      <form onSubmit={submit} className="stack">
-        <label>E-mail<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required /></label>
-        <label>Senha<input type="password" autoComplete={signup ? 'new-password' : 'current-password'} minLength="6" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
-        <button disabled={busy}>{signup ? 'Criar conta' : 'Entrar'}</button>
+      <span className="eyebrow">BEM-VINDO(A)</span><h2>{recover ? 'Recuperar senha' : signup ? 'Crie sua conta' : 'Entre na sua conta'}</h2>
+      <form onSubmit={recover ? recoverPassword : submit} className="stack">
+        <label>E-mail<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} disabled={busy} required /></label>
+        {!recover && <label>Senha<input type="password" autoComplete={signup ? 'new-password' : 'current-password'} minLength="6" value={password} onChange={(e) => setPassword(e.target.value)} disabled={busy} required /></label>}
+        <button disabled={busy}>{busy ? 'Aguarde…' : recover ? 'Enviar instruções' : signup ? 'Criar conta' : 'Entrar'}</button>
       </form>
-      <button className="secondary wide" disabled={busy} onClick={google}>Continuar com Google</button>
-      <button className="link" onClick={() => { setSignup(!signup); setError(''); setNotice(''); }}>
+      {!recover && <button className="secondary wide" disabled={busy} onClick={google}>Continuar com Google</button>}
+      {!recover && !signup && <button className="link wide" disabled={busy} onClick={() => { setPassword(''); setRecover(true); setError(''); setNotice(''); }}>Esqueci minha senha</button>}
+      {recover ? <button className="link" disabled={busy} onClick={() => { setRecover(false); setError(''); setNotice(''); }}>Voltar para entrar</button> :
+      <button className="link" disabled={busy} onClick={() => { setSignup(!signup); setError(''); setNotice(''); }}>
         {signup ? 'Já tenho uma conta' : 'Ainda não tenho conta'}
-      </button>
-      {notice && <p className="notice" role="status">{notice}</p>}
+      </button>}
+      {(notice || sessionNotice) && <p className="notice" role="status">{notice || sessionNotice}</p>}
       {(error || sessionError) && <p className="error" role="alert">{error || sessionError}</p>}
     </section>
   </main>;
 }
 
+function Recovery({ state, controller }) {
+  const [password, setPassword] = useState('');
+  const [confirmation, setConfirmation] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true); setError('');
+    try { await controller.update(password, confirmation); setPassword(''); setConfirmation(''); }
+    catch (updateError) { setError(updateError.message); }
+    finally { setBusy(false); }
+  }
+  async function cancel() {
+    setBusy(true); setError(''); setPassword(''); setConfirmation('');
+    try { await controller.close(); } finally { setBusy(false); }
+  }
+  return <main className="center auth-layout"><section className="card auth-card">
+    <span className="eyebrow">ENTRE NÓS</span><h1>{state.recovery === 'error' ? 'Recuperação indisponível' : 'Defina uma nova senha'}</h1>
+    {state.recovery === 'active' && <form className="stack" onSubmit={submit}>
+      <label>Nova senha<input type="password" autoComplete="new-password" minLength="6" value={password} onChange={(e) => setPassword(e.target.value)} disabled={busy} required /></label>
+      <label>Confirme a nova senha<input type="password" autoComplete="new-password" minLength="6" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} disabled={busy} required /></label>
+      <button disabled={busy}>{busy ? 'Aguarde…' : 'Salvar nova senha'}</button>
+    </form>}
+    {state.recovery === 'closing' && <p>Encerre a sessão de recuperação antes de continuar.</p>}
+    {(error || state.recoveryError) && <p className="error" role="alert">{error || state.recoveryError}</p>}
+    {state.recovery === 'error'
+      ? <button className="link" onClick={() => controller.dismissError()}>Voltar para entrar</button>
+      : <button className="link" disabled={busy} onClick={cancel}>{state.recovery === 'closing' ? 'Tentar encerrar sessão' : 'Cancelar recuperação'}</button>}
+  </section></main>;
+}
+
 function App() {
-  const [session, setSession] = useState(null);
-  const [authLoading, setAuthLoading] = useState(true);
+  const [authState, setAuthState] = useState({ session: null, loading: true, recovery: 'none' });
+  const recoveryController = useRef(null);
+  const session = authState.recovery === 'none' ? authState.session : null;
   const [spaces, setSpaces] = useState([]);
   const [invitations, setInvitations] = useState([]);
   const [spaceId, setSpaceId] = useState('');
@@ -147,22 +193,25 @@ function App() {
 
   useEffect(() => {
     if (!client) return;
-    let activeEffect = true;
-    client.auth.getSession().then(({ data, error: sessionError }) => {
-      if (!activeEffect) return;
-      if (sessionError) setError(messageOf(sessionError));
-      setSession(data.session); setAuthLoading(false);
-    }).catch((sessionError) => {
-      if (activeEffect) { setError(messageOf(sessionError)); setAuthLoading(false); }
-    });
-    const { data } = client.auth.onAuthStateChange((_event, next) => {
-      if (contextRef.current.userId !== next?.user?.id) {
+    const controller = createRecoveryAuth(client.auth, (next) => {
+      const userId = next.recovery === 'none' ? next.session?.user?.id : undefined;
+      if (contextRef.current.userId !== userId) {
         contextGeneration.current += 1;
-        contextRef.current = { spaceId: '', userId: next?.user?.id };
+        contextRef.current = { spaceId: '', userId };
       }
-      setSession(next); setAuthLoading(false);
+      setAuthState(next);
+    }, {
+      ...recoveryLanding,
+      clearMarker: () => clearRecoveryMarker(window.location, window.history),
+      hasPending: () => window.localStorage.getItem('entre-nos:recuperacao-pendente') === '1',
+      markPending: () => window.localStorage.setItem('entre-nos:recuperacao-pendente', '1'),
+      clearPending: () => window.localStorage.removeItem('entre-nos:recuperacao-pendente'),
+      createIsolatedAuth: () => createClient(url, key, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'entre-nos:recuperacao-isolada' },
+      }).auth,
     });
-    return () => { activeEffect = false; data.subscription.unsubscribe(); };
+    recoveryController.current = controller;
+    return () => { controller.dispose(); recoveryController.current = null; };
   }, []);
 
   useEffect(() => {
@@ -345,8 +394,9 @@ function App() {
   }
 
   if (!client) return <Setup />;
-  if (authLoading) return <main className="center">Carregando…</main>;
-  if (!session) return <Auth sessionError={error} />;
+  if (authState.loading || authState.recovery === 'pending') return <main className="center" role="status">Carregando…</main>;
+  if (authState.recovery !== 'none') return <Recovery state={authState} controller={recoveryController.current} />;
+  if (!session) return <Auth sessionError={authState.recoveryError || error} sessionNotice={authState.notice} />;
 
   const areaEntries = entries.filter((entry) => entry.area === area);
   const displayed = filterEntries(areaEntries, filters)

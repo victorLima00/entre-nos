@@ -40,6 +40,14 @@ Contas financeiras manuais são experimentais e **desativadas por padrão**. O c
 
 Para publicar, configure as duas variáveis públicas no ambiente de build da hospedagem, como [Vercel Hobby](https://vercel.com/docs/plans/hobby). O plano gratuito é para uso pessoal e tem limites. Configure também as URLs de redirecionamento no Supabase e no Google. Consulte [deploy de Vite](https://vercel.com/docs/frameworks/frontend/vite). O usuário informou que os serviços foram configurados, mas sua configuração não foi verificada nesta rodada.
 
+## Recuperação de senha por e-mail
+
+Na tela de entrada, use **Esqueci minha senha**. A resposta é genérica, independentemente da existência do endereço; erros de conexão são informados. Abra o link no e-mail para definir e confirmar a nova senha. O aplicativo só oferece a alteração após receber `PASSWORD_RECOVERY` do Supabase Auth e encerra a sessão local de recuperação ao concluir ou cancelar. Se o encerramento falhar, tente novamente na tela. A senha nunca deve ser incluída em links, exemplos ou registros.
+
+Em **Authentication → URL Configuration**, configure a Site URL e permita em **Redirect URLs** a URL exata da aplicação usada para recuperação, incluindo o parâmetro `?recuperacao=1` (por exemplo, `http://localhost:5173/?recuperacao=1`; ajuste host, porta e caminho à implantação). Configure também o envio de e-mail e revise o template de recuperação para que o link use o redirecionamento configurado pelo Supabase. Links expiram e podem ser de uso único; solicite outro se necessário. As políticas de senha, limites de envio e entrega dependem do projeto Supabase e do provedor de e-mail.
+
+O fluxo usa a configuração padrão de autenticação do cliente e depende do evento na abertura do link. Um marcador sem credenciais no armazenamento local mantém o bloqueio até o encerramento da sessão de recuperação. Se a página for recarregada durante a recuperação, encerre a sessão e solicite um novo link; uma sessão comum não habilita a troca de senha nesta tela. Cancelar ou concluir encerra a sessão local, inclusive se havia outra conta conectada no navegador. Se a conexão cair durante a atualização, o resultado pode ser desconhecido; tente entrar ou solicite outro link. Nenhuma configuração, entrega de e-mail ou recuperação foi validada nesta rodada com Supabase real ou em produção.
+
 ## Dados e limitações
 
 - Serviços gratuitos podem mudar, limitar uso ou suspender projetos inativos. O [Supabase Free](https://supabase.com/pricing) não inclui backups automáticos. A disponibilidade e a preservação dos dados não são garantidas.
@@ -55,4 +63,4 @@ npm test
 npm run build
 ```
 
-Os testes automatizados atuais cobrem cálculos, filtros, CSV, calendário e regras de contas; uma cópia local do esquema e da migração é testada em PostgreSQL em memória (PGlite), com contas fictícias e substituição da extensão `pgcrypto` pela função de UUID disponível no núcleo. A interface foi exercitada com uma API fictícia local. Isso não substitui testes com Supabase real, segurança, autorização ou recuperação de dados.
+Os testes automatizados atuais cobrem cálculos, filtros, CSV, calendário, regras de contas e o controlador de recuperação com autenticação fictícia; uma cópia local do esquema e da migração é testada em PostgreSQL em memória (PGlite), com contas fictícias e substituição da extensão `pgcrypto` pela função de UUID disponível no núcleo. A recuperação também foi exercitada em navegador com um serviço fictício local: solicitação, retorno, atualização e link inválido. Isso não substitui testes com Supabase real, entrega de e-mail, segurança, autorização ou recuperação de dados.

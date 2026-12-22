@@ -41,6 +41,10 @@ Esta métrica é uma **estimativa subjetiva da cobertura de necessidades declara
 
 As demais dimensões permanecem iguais: **estimativa local de 5,0/10**, sujeita à aceitação dos usuários e sem validação do ambiente real. O calendário interno de registros melhora a navegação, mas não cobre a integração Google nem justifica, isoladamente, uma mudança de faixa. O número não mede satisfação real. A meta de 8/10 continua não atingida: exige funcionalidades mais profundas, testes de autorização e recuperação e aceitação dos usuários; não basta dividir funções pequenas em mais histórias.
 
+O QA simulou com API fictícia a criação e o arquivamento de contas, a edição de lançamento com conta arquivada, a falha de leitura e a troca de espaço; nenhum defeito foi reproduzido na última versão testada. Também testou em PostgreSQL em memória regras de acesso e limites de associação. Esses testes não verificam o navegador, o Supabase real, concorrência nem restauração.
+
+A recuperação de senha por e-mail foi implementada localmente e exercitada com autenticação fictícia e em navegador; o envio de e-mail, os links e a configuração do provedor real continuam sem validação. A dimensão de identidade permanece em 0,5 até existir evidência do fluxo implantado e de suas permissões.
+
 ## Métrica de evolução e próximos ciclos
 
 Reavaliar a tabela após cada ciclo com evidência por dimensão: teste automatizado, teste de interface, teste de permissão quando aplicável e aceitação dos usuários. Comparar a pontuação com a linha de base sem alterar pesos retroativamente. Acompanhar também taxa de sucesso das tarefas escolhidas, tempo de localização de um lançamento e quantidade de falhas de recuperação em testes; não há medições de uso reais ainda.
