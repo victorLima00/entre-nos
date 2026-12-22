@@ -19,16 +19,20 @@ export function parseMoney(value) {
 }
 
 export function currency(cents) {
-  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cents / 100);
+  const amount = BigInt(cents);
+  const absolute = amount < 0n ? -amount : amount;
+  const fraction = String(absolute % 100n).padStart(2, '0');
+  const parts = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).formatToParts(absolute / 100n);
+  return (amount < 0n ? '-' : '') + parts.map((part) => part.type === 'fraction' ? fraction : part.value).join('');
 }
 
 export function totals(entries, month) {
   return entries.filter((entry) => entry.entry_date?.startsWith(month))
     .reduce((sum, entry) => {
-      if (entry.kind === 'receita') sum.income += Number(entry.amount_cents);
-      if (entry.kind === 'despesa') sum.expense += Number(entry.amount_cents);
+      if (entry.kind === 'receita') sum.income += BigInt(entry.amount_cents);
+      if (entry.kind === 'despesa') sum.expense += BigInt(entry.amount_cents);
       return sum;
-    }, { income: 0, expense: 0 });
+    }, { income: 0n, expense: 0n });
 }
 
 export function localDate() {

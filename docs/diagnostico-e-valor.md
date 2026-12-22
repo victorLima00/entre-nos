@@ -32,7 +32,14 @@ Esta métrica é uma **estimativa subjetiva da cobertura de necessidades declara
 | Localização e acompanhamento | 0,25 | 0,75 | Busca, filtros, progresso e prazos; sem lembretes ou notificações. |
 | **Total estimado / 10** | **2,75** | **4,75** | **Meta de 8/10 não demonstrada nem alcançada por esta métrica.** |
 
-O número 4,75 não deve ser comunicado como satisfação real nem como resultado verificado pelo usuário. Atingir 8 exige funcionalidades de maior profundidade, teste de segurança/autorização e aceitação com os usuários; não basta dividir funções pequenas em mais histórias.
+### Reavaliação da evolução local seguinte
+
+| Dimensão alterada | Pontuação anterior | Estimativa atual | Evidência e limites |
+|---|---:|---:|---|
+| Importação e automação financeira | 0 | 0,25 | Importação CSV específica com prévia e bloqueio limitado de duplicatas; sem conciliação, idempotência concorrente ou validação em produção. |
+| Contas, cartões, benefícios e investimentos | 0 | 0 | Há cadastro e associação de contas experimentais no código, desativados por padrão e dependentes de migração não aplicada; cartões, benefícios e investimentos continuam ausentes. |
+
+As demais dimensões permanecem iguais: **estimativa local de 5,0/10**, sujeita à aceitação dos usuários e sem validação do ambiente real. O calendário interno de registros melhora a navegação, mas não cobre a integração Google nem justifica, isoladamente, uma mudança de faixa. O número não mede satisfação real. A meta de 8/10 continua não atingida: exige funcionalidades mais profundas, testes de autorização e recuperação e aceitação dos usuários; não basta dividir funções pequenas em mais histórias.
 
 ## Métrica de evolução e próximos ciclos
 

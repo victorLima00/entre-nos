@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { categoryProgress, entriesCsv, expensesBy, filterEntries, previousMonth, taskSummary, upcomingTasks } from './insights.js';
+import { categoryProgress, entriesCsv, expensesBy, filterEntries, percentage, previousMonth, taskSummary, upcomingTasks } from './insights.js';
 
 const entries = [
   { area: 'financas', kind: 'despesa', title: 'Mercado', category: 'Alimentação', entry_date: '2026-02-01', amount_cents: 5000 },
@@ -12,11 +12,17 @@ const entries = [
 ];
 
 test('despesas por categoria e dia não incluem outro mês nem tarefas', () => {
-  assert.deepEqual(expensesBy(entries, '2026-02', 'category'), [{ label: 'Alimentação', amount: 8000 }]);
-  assert.deepEqual(expensesBy(entries, '2026-02', 'entry_date'), [{ label: '2026-02-01', amount: 5000 }, { label: '2026-02-02', amount: 3000 }]);
-  assert.deepEqual(expensesBy(entries, '2026-01', 'category'), [{ label: 'Sem categoria', amount: 2000 }]);
+  assert.deepEqual(expensesBy(entries, '2026-02', 'category'), [{ label: 'Alimentação', amount: 8000n }]);
+  assert.deepEqual(expensesBy(entries, '2026-02', 'entry_date'), [{ label: '2026-02-01', amount: 5000n }, { label: '2026-02-02', amount: 3000n }]);
+  assert.deepEqual(expensesBy(entries, '2026-01', 'category'), [{ label: 'Sem categoria', amount: 2000n }]);
 });
 
+test('agrupamento e percentual mantêm precisão com somas grandes', () => {
+  const large = Array.from({ length: 1001 }, () => ({ kind: 'despesa', entry_date: '2026-02-01', category: 'A', amount_cents: 9000000000000 }));
+  large.push({ kind: 'despesa', entry_date: '2026-02-01', category: 'A', amount_cents: 1 });
+  assert.equal(expensesBy(large, '2026-02', 'category')[0].amount, 9009000000000001n);
+  assert.equal(percentage(1n, 8n), 13n);
+});
 test('mês anterior trata virada de ano e rejeita mês inválido', () => {
   assert.equal(previousMonth('2026-01'), '2025-12');
   assert.equal(previousMonth('2026-02'), '2026-01');

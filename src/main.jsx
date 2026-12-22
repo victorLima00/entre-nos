@@ -1,9 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createClient } from '@supabase/supabase-js';
 import { areas, currency, localDate, parseMoney, publicKey, totals } from './domain.js';
 import { entriesCsv, filterEntries } from './insights.js';
 import AreaOverview from './AreaOverview.jsx';
+import CsvImport from './CsvImport.jsx';
+import { markCsvDuplicates } from './csvImport.js';
+import MonthlyCalendar from './MonthlyCalendar.jsx';
+import FinanceAccounts from './FinanceAccounts.jsx';
+import { loadFinanceAccounts } from './financeAccounts.js';
 import './style.css';
 
 const url = import.meta.env.VITE_SUPABASE_URL;
@@ -12,6 +17,7 @@ const key = publicKey({
   VITE_SUPABASE_ANON_KEY: import.meta.env.VITE_SUPABASE_ANON_KEY,
 });
 const client = url && key ? createClient(url, key) : null;
+const financeAccountsEnabled = import.meta.env.VITE_ENABLE_FINANCE_ACCOUNTS === 'true';
 const roleLabels = { owner: 'Proprietário', editor: 'Pode editar', viewer: 'Somente leitura' };
 const kindLabels = { receita: 'Receita', despesa: 'Despesa', tarefa: 'Tarefa', nota: 'Nota' };
 const suggestedCategories = {
@@ -122,10 +128,22 @@ function App() {
   const [month, setMonth] = useState(localDate().slice(0, 7));
   const [editing, setEditing] = useState(null);
   const [filters, setFilters] = useState({ query: '', kind: 'todos', status: 'todos' });
-  const [form, setForm] = useState({ kind: 'despesa', title: '', category: '', details: '', entry_date: localDate(), amount: '' });
+  const [form, setForm] = useState({ kind: 'despesa', title: '', category: '', details: '', entry_date: localDate(), amount: '', finance_account_id: '' });
+  const [accountVersion, setAccountVersion] = useState(0);
+  const [accountsState, setAccountsState] = useState({ status: 'idle', spaceId: '', userId: '', items: [] });
+  const contextRef = useRef({ spaceId, userId: session?.user?.id });
+  const contextGeneration = useRef(0);
+  contextRef.current = { spaceId, userId: session?.user?.id };
   const active = spaces.find((space) => space.id === spaceId);
   const canEdit = active && active.role !== 'viewer';
   const refresh = () => setVersion((value) => value + 1);
+  function changeSpace(nextSpace) {
+    if (contextRef.current.spaceId !== nextSpace) {
+      contextGeneration.current += 1;
+      contextRef.current = { ...contextRef.current, spaceId: nextSpace };
+    }
+    setSpaceId(nextSpace);
+  }
 
   useEffect(() => {
     if (!client) return;
@@ -138,18 +156,22 @@ function App() {
       if (activeEffect) { setError(messageOf(sessionError)); setAuthLoading(false); }
     });
     const { data } = client.auth.onAuthStateChange((_event, next) => {
+      if (contextRef.current.userId !== next?.user?.id) {
+        contextGeneration.current += 1;
+        contextRef.current = { spaceId: '', userId: next?.user?.id };
+      }
       setSession(next); setAuthLoading(false);
     });
     return () => { activeEffect = false; data.subscription.unsubscribe(); };
   }, []);
 
   useEffect(() => {
-    if (!session) { setSpaces([]); setInvitations([]); setSpaceId(''); setEntries([]); return; }
+    if (!session) { setSpaces([]); setInvitations([]); changeSpace(''); setEntries([]); return; }
     let current = true;
     async function load() {
       setLoading(true);
       if (!session.user.email) {
-        setSpaces([]); setInvitations([]); setSpaceId('');
+        setSpaces([]); setInvitations([]); changeSpace('');
         setError('Sua conta não possui um e-mail disponível para convites.');
         setLoading(false);
         return;
@@ -163,10 +185,11 @@ function App() {
         if (!current) return;
         const nextSpaces = memberships.data.filter((item) => item.spaces).map((item) => ({ ...item.spaces, role: item.role }));
         setSpaces(nextSpaces); setInvitations(invites.data);
-        setSpaceId((previous) => nextSpaces.some((item) => item.id === previous) ? previous : nextSpaces[0]?.id || '');
+        const previous = contextRef.current.spaceId;
+        changeSpace(nextSpaces.some((item) => item.id === previous) ? previous : nextSpaces[0]?.id || '');
       } catch (loadError) {
         if (!current) return;
-        setSpaces([]); setInvitations([]); setSpaceId('');
+        setSpaces([]); setInvitations([]); changeSpace('');
         setError(messageOf(loadError));
       } finally {
         if (current) setLoading(false);
@@ -201,9 +224,21 @@ function App() {
     return () => { current = false; };
   }, [session, spaceId, version]);
 
+  useEffect(() => {
+    if (!financeAccountsEnabled || !session || !spaceId || area !== 'financas') return;
+    let current = true;
+    setAccountsState({ status: 'loading', spaceId, userId: session.user.id, items: [] });
+    loadFinanceAccounts(client, spaceId, session.user.id).then((result) => {
+      if (current) setAccountsState({ status: 'ready', spaceId, userId: session.user.id, items: result.accounts });
+    }).catch(() => {
+      if (current) setAccountsState({ status: 'error', spaceId, userId: session.user.id, items: [] });
+    });
+    return () => { current = false; };
+  }, [session, spaceId, area, accountVersion]);
+
   function resetForm(nextArea = area) {
     setEditing(null);
-    setForm({ kind: nextArea === 'financas' ? 'despesa' : 'tarefa', title: '', category: '', details: '', entry_date: nextArea === 'financas' ? localDate() : '', amount: '' });
+    setForm({ kind: nextArea === 'financas' ? 'despesa' : 'tarefa', title: '', category: '', details: '', entry_date: nextArea === 'financas' ? localDate() : '', amount: '', finance_account_id: '' });
   }
   async function perform(action, success) {
     setBusy(true); setError(''); setNotice('');
@@ -220,7 +255,7 @@ function App() {
     event.preventDefault();
     await perform(async () => {
       const id = check(await client.rpc('create_space', { space_name: spaceName }));
-      setSpaceName(''); setSpaceId(id); resetForm();
+      setSpaceName(''); changeSpace(id); resetForm();
     }, 'Espaço criado. Ele é privado até você convidar alguém.');
   }
   async function sendInvite(event) {
@@ -241,6 +276,19 @@ function App() {
       category: form.category.trim(), details: form.details.trim(),
       entry_date: form.entry_date || null, amount_cents: amount,
     };
+    if (financeAccountsEnabled && area === 'financas') {
+      if (financial && (accountsState.status !== 'ready' || accountsState.spaceId !== spaceId || accountsState.userId !== session.user.id)) {
+        setError('Não foi possível confirmar as contas deste espaço. Aguarde o carregamento ou tente novamente.');
+        return;
+      }
+      const selectedAccount = accountsState.items.find((item) => item.id === form.finance_account_id);
+      const originalAccount = entries.find((entry) => entry.id === editing)?.finance_account_id;
+      if (financial && form.finance_account_id && (!selectedAccount || (selectedAccount.archived_at && selectedAccount.id !== originalAccount))) {
+        setError('Escolha uma conta ativa ou mantenha a conta arquivada deste lançamento.');
+        return;
+      }
+      payload.finance_account_id = financial ? form.finance_account_id || null : null;
+    }
     if (!payload.title) { setError('Informe um título.'); return; }
     await perform(async () => {
       if (editing) check(await client.from('entries').update(payload).eq('id', editing).select('id').single());
@@ -250,7 +298,7 @@ function App() {
   }
   function editEntry(entry) {
     setEditing(entry.id);
-    setForm({ ...entry, entry_date: entry.entry_date || '', amount: entry.amount_cents ? (Number(entry.amount_cents) / 100).toFixed(2).replace('.', ',') : '' });
+    setForm({ ...entry, entry_date: entry.entry_date || '', amount: entry.amount_cents ? (Number(entry.amount_cents) / 100).toFixed(2).replace('.', ',') : '', finance_account_id: entry.finance_account_id || '' });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
   async function deleteEntry(entry) {
@@ -262,6 +310,26 @@ function App() {
   }
   async function toggleEntry(entry) {
     await perform(async () => { check(await client.from('entries').update({ done: !entry.done }).eq('id', entry.id).select('id').single()); });
+  }
+  async function importEntries(rows) {
+    const targetSpace = spaceId;
+    const targetUser = session.user.id;
+    const generation = contextGeneration.current;
+    const isCurrent = () => contextGeneration.current === generation && contextRef.current.spaceId === targetSpace && contextRef.current.userId === targetUser;
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const current = await allEntries(targetSpace);
+      if (!isCurrent()) throw new Error('O contexto da importação mudou.');
+      const candidates = rows.map((entry, index) => ({ line: index + 1, entry }));
+      if (markCsvDuplicates(candidates, current, targetSpace).some((row) => row.duplicate)) {
+        setEntries(current);
+        throw new Error('Uma duplicata foi encontrada após a prévia.');
+      }
+      check(await client.from('entries').insert(rows));
+      if (!isCurrent()) return;
+      setNotice(`${rows.length} lançamento(s) importado(s).`);
+      refresh();
+    } finally { setBusy(false); }
   }
   function download(data, type, extension) {
     const blob = new Blob([data], { type });
@@ -289,16 +357,16 @@ function App() {
       <div className="brand"><span className="brand-icon">✳</span><div><strong>entre nós</strong><small>seu espaço de planos</small></div></div>
       <p className="nav-label">ORGANIZAÇÃO</p>
       <nav>{Object.entries(areas).map(([id, item]) =>
-        <button key={id} className={`nav-item ${area === id ? 'selected' : ''}`} onClick={() => { setArea(id); resetForm(id); setFilters({ query: '', kind: 'todos', status: 'todos' }); }}>
+        <button key={id} disabled={busy} className={`nav-item ${area === id ? 'selected' : ''}`} onClick={() => { setArea(id); resetForm(id); setFilters({ query: '', kind: 'todos', status: 'todos' }); }}>
           <span>{item.icon}</span>{item.label}
         </button>)}</nav>
       <div className="sidebar-bottom"><span className="nav-label">SUA CONTA</span><p className="account">{session.user.email}</p>
-        <button className="link" onClick={() => perform(async () => { check(await client.auth.signOut()); })}>Sair</button></div>
+        <button className="link" disabled={busy} onClick={() => perform(async () => { check(await client.auth.signOut()); })}>Sair</button></div>
     </aside>
     <main className="content">
       <header className="topbar"><div><span className="eyebrow">SEU ORGANIZADOR PESSOAL</span><h1>{areas[area].label}</h1>
         <p>{areas[area].description}</p></div><div className="space-picker">
-          <label>Espaço<select value={spaceId} onChange={(e) => { setSpaceId(e.target.value); setShowSharing(false); resetForm(); setFilters({ query: '', kind: 'todos', status: 'todos' }); }}>
+          <label>Espaço<select value={spaceId} disabled={busy} onChange={(e) => { changeSpace(e.target.value); setShowSharing(false); resetForm(); setFilters({ query: '', kind: 'todos', status: 'todos' }); }}>
             {!spaces.length && <option value="">Nenhum espaço</option>}
             {spaces.map((space) => <option value={space.id} key={space.id}>{space.name} · {roleLabels[space.role]}</option>)}
           </select></label>
@@ -311,7 +379,7 @@ function App() {
         <div><h2>Seus espaços</h2><p>Crie espaços separados para informações privadas e compartilhadas. O convite concede acesso a <strong>todas as áreas</strong> do espaço.</p></div>
         <form className="inline" onSubmit={createSpace}><input aria-label="Nome do novo espaço" placeholder="Ex.: Pessoal ou Nosso lar" maxLength="80" value={spaceName} onChange={(e) => setSpaceName(e.target.value)} required /><button disabled={busy}>Criar espaço</button></form>
         {invitations.map((invite) => <div className="invite-row" key={invite.id}><span>Você recebeu um convite · {roleLabels[invite.role]}</span><button disabled={busy} onClick={() => perform(async () => {
-          const id = check(await client.rpc('accept_invitation', { invitation_id: invite.id })); setSpaceId(id); resetForm();
+          const id = check(await client.rpc('accept_invitation', { invitation_id: invite.id })); changeSpace(id); resetForm();
         }, 'Convite aceito.')}>Aceitar convite</button></div>)}
       </section>
       {active && showSharing && dataSpaceId === spaceId && dataUserId === session.user.id && <section className="card sharing">
@@ -342,7 +410,11 @@ function App() {
             <div className="metric"><span>Diferença no mês</span><strong>{currency(summary.income - summary.expense)}</strong></div></div>
           <p>Considera somente receitas e despesas lançadas neste espaço e mês. Não representa saldo bancário, patrimônio ou fatura.</p>
         </section>}
+        {area === 'financas' && canEdit && <CsvImport existingEntries={entries} spaceId={spaceId} userId={session.user.id} disabled={busy} onImport={importEntries} />}
+        {area === 'financas' && financeAccountsEnabled && <FinanceAccounts client={client} spaceId={spaceId} userId={session.user.id} canEdit={canEdit}
+          onAccountsChange={() => setAccountVersion((value) => value + 1)} />}
         <AreaOverview area={area} entries={areaEntries} month={month} today={localDate()} />
+        <MonthlyCalendar key={`${spaceId}-${area}`} entries={areaEntries} area={area} today={localDate()} />
         <div className="workspace-grid">
           <section className="card">
             <div className="section-title"><div><span className="eyebrow">SEUS REGISTROS</span><h2>{area === 'financas' ? 'Movimentações e tarefas' : 'Planos e tarefas'}</h2></div><span className="tag">{displayed.length} registros</span></div>
@@ -358,6 +430,11 @@ function App() {
               <div className="entry-main"><span className={`entry-icon ${entry.kind}`}>{entry.kind === 'tarefa' ? '✓' : entry.kind === 'receita' ? '↗' : entry.kind === 'despesa' ? '↘' : '✎'}</span>
                 <div><h3 className={entry.done && entry.kind === 'tarefa' ? 'done' : ''}>{entry.title}</h3>
                   <p>{kindLabels[entry.kind]}{entry.category ? ` · ${entry.category}` : ''}{entry.entry_date ? ` · ${entry.entry_date.split('-').reverse().join('/')}` : ''}</p>
+                  {financeAccountsEnabled && area === 'financas' && (entry.kind === 'receita' || entry.kind === 'despesa') && <p>Conta: {!entry.finance_account_id
+                    ? 'Sem conta'
+                    : accountsState.spaceId === spaceId && accountsState.userId === session.user.id && accountsState.status === 'ready'
+                      ? accountsState.items.find((account) => account.id === entry.finance_account_id)?.name || 'não encontrada'
+                      : 'indisponível'}</p>}
                   {entry.details && <p className="entry-details">{entry.details}</p>}</div></div>
               <div className="entry-actions">{entry.amount_cents && <strong>{entry.kind === 'despesa' ? '−' : '+'}{currency(Number(entry.amount_cents))}</strong>}
                 {canEdit && <div>{entry.kind === 'tarefa' && <button className="link" disabled={busy} onClick={() => toggleEntry(entry)}>{entry.done ? 'Reabrir' : 'Concluir'}</button>}
@@ -374,13 +451,26 @@ function App() {
               <label>Categoria <span className="muted">opcional; escolha uma sugestão ou crie a sua</span><input list="category-suggestions" value={form.category} maxLength="80" onChange={(e) => setForm({ ...form, category: e.target.value })} placeholder="Ex.: alimentação" /></label>
               <datalist id="category-suggestions">{suggestedCategories[area].map((category) => <option key={category} value={category} />)}</datalist>
               {(form.kind === 'receita' || form.kind === 'despesa') && <label>Valor em R$<input inputMode="decimal" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder="0,00" required /></label>}
+              {financeAccountsEnabled && area === 'financas' && (form.kind === 'receita' || form.kind === 'despesa') && <>
+                <label>Conta financeira<select value={form.finance_account_id} disabled={accountsState.status !== 'ready' || accountsState.spaceId !== spaceId || accountsState.userId !== session.user.id}
+                  onChange={(e) => setForm({ ...form, finance_account_id: e.target.value })}>
+                  <option value="">Sem conta</option>
+                  {accountsState.spaceId === spaceId && accountsState.userId === session.user.id && accountsState.items.filter((item) =>
+                    !item.archived_at || item.id === entries.find((entry) => entry.id === editing)?.finance_account_id)
+                    .map((item) => <option key={item.id} value={item.id}>{item.name}{item.archived_at ? ' · Arquivada' : ''}</option>)}
+                </select></label>
+                {accountsState.status === 'error' && <>
+                  <p className="error" role="alert">Não foi possível carregar as contas. Verifique a migração e as permissões.</p>
+                  <button type="button" onClick={() => setAccountVersion((value) => value + 1)}>Tentar carregar contas novamente</button>
+                </>}
+              </>}
               <label>Data{form.kind === 'nota' || form.kind === 'tarefa' ? ' (opcional)' : ''}<input type="date" value={form.entry_date} onChange={(e) => setForm({ ...form, entry_date: e.target.value })} /></label>
               <label>Observações <span className="muted">opcional</span><textarea rows="3" maxLength="4000" value={form.details} onChange={(e) => setForm({ ...form, details: e.target.value })} /></label>
               <button disabled={busy}>{editing ? 'Salvar alterações' : 'Adicionar registro'}</button>
               {editing && <button type="button" className="secondary" onClick={() => resetForm()}>Cancelar edição</button>}
             </form>}</section>
         </div>
-        <p className="footnote">Esta é uma versão inicial. Importação, recorrências, cartões, aprovações, anexos, investimentos e integrações ainda não estão disponíveis. Os painéis consideram somente este espaço e não alteram registros.</p>
+        <p className="footnote">Esta é uma versão inicial. Importação OFX/PDF, recorrências, cartões, aprovações, anexos, investimentos e integrações ainda não estão disponíveis. Os painéis consideram somente este espaço e não alteram registros.</p>
       </>}
     </main>
   </div>;

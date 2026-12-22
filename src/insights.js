@@ -13,10 +13,15 @@ export function expensesBy(entries, month, field) {
   for (const entry of entries) {
     if (!monthOf(entry, month, 'despesa')) continue;
     const label = field === 'entry_date' ? entry.entry_date : entry.category?.trim() || 'Sem categoria';
-    groups.set(label, (groups.get(label) || 0) + Number(entry.amount_cents));
+    groups.set(label, (groups.get(label) || 0n) + BigInt(entry.amount_cents));
   }
   return [...groups].map(([label, amount]) => ({ label, amount }))
-    .sort((a, b) => field === 'entry_date' ? a.label.localeCompare(b.label) : b.amount - a.amount || a.label.localeCompare(b.label, 'pt-BR'));
+    .sort((a, b) => field === 'entry_date' ? a.label.localeCompare(b.label) : (a.amount === b.amount ? a.label.localeCompare(b.label, 'pt-BR') : a.amount > b.amount ? -1 : 1));
+}
+
+export function percentage(part, total) {
+  if (total <= 0n) throw new RangeError('O total deve ser positivo para calcular o percentual.');
+  return (part * 200n + total) / (total * 2n);
 }
 
 export function taskSummary(entries, today) {

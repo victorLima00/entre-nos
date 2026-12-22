@@ -1,6 +1,6 @@
 import React from 'react';
 import { currency, totals } from './domain.js';
-import { categoryProgress, expensesBy, previousMonth, taskSummary, upcomingTasks } from './insights.js';
+import { categoryProgress, expensesBy, percentage, previousMonth, taskSummary, upcomingTasks } from './insights.js';
 
 const categoryNames = {
   financas: 'Categorias de tarefas',
@@ -32,7 +32,7 @@ export default function AreaOverview({ area, entries, month, today }) {
       </article>
       <article className="card insight"><span className="eyebrow">DESTINO DO DINHEIRO</span><h2>Despesas por categoria</h2>
         {!categories.length ? <p>Não há despesas registradas neste mês.</p> : <ul className="insight-list">{categories.map((item) =>
-          <li key={item.label}><span>{item.label}</span><strong>{currency(item.amount)} · {Math.round(item.amount / currentTotals.expense * 100)}%</strong></li>)}</ul>}
+          <li key={item.label}><span>{item.label}</span><strong>{currency(item.amount)} · {String(percentage(item.amount, currentTotals.expense))}%</strong></li>)}</ul>}
         <p>Percentual das despesas registradas no mês, inclusive as sem categoria.</p>
       </article>
       <article className="card insight"><span className="eyebrow">LINHA DO TEMPO</span><h2>Despesas por data</h2>

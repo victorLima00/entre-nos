@@ -75,6 +75,7 @@ nav{margin-top:12px;display:flex;flex-direction:column;gap:4px}
 .metric strong{font-size:1.4rem}
 .financial-summary>p,.footnote{font-size:.75rem;color:#809184}
 .overview{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:15px;margin-bottom:20px}
+.card[aria-label="Importação CSV de Finanças"]{margin-bottom:20px}
 .insight{padding:20px;min-width:0}
 .insight h2{margin:8px 0 14px;font-size:1.25rem}
 .insight p{font-size:.76rem;color:#788b7d;margin-top:12px}
