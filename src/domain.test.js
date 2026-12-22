@@ -1,6 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMoney, totals } from './domain.js';
+import { parseMoney, publicKey, totals } from './domain.js';
+
+test('aceita chave pública atual e mantém compatibilidade com nome antigo', () => {
+  assert.equal(publicKey({ VITE_SUPABASE_PUBLISHABLE_KEY: 'publica', VITE_SUPABASE_ANON_KEY: 'anterior' }), 'publica');
+  assert.equal(publicKey({ VITE_SUPABASE_ANON_KEY: 'anterior' }), 'anterior');
+  assert.equal(publicKey({ SUPABASE_SECRET_KEY: 'segredo' }), undefined);
+});
 
 test('interpreta reais em formato brasileiro sem arredondamento implícito', () => {
   assert.equal(parseMoney('1.234,56'), 123456);

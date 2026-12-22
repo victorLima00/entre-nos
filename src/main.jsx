@@ -1,14 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createClient } from '@supabase/supabase-js';
-import { areas, currency, localDate, parseMoney, totals } from './domain.js';
+import { areas, currency, localDate, parseMoney, publicKey, totals } from './domain.js';
+import { entriesCsv, filterEntries } from './insights.js';
+import AreaOverview from './AreaOverview.jsx';
 import './style.css';
 
 const url = import.meta.env.VITE_SUPABASE_URL;
-const key = import.meta.env.VITE_SUPABASE_ANON_KEY;
+const key = publicKey({
+  VITE_SUPABASE_PUBLISHABLE_KEY: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+  VITE_SUPABASE_ANON_KEY: import.meta.env.VITE_SUPABASE_ANON_KEY,
+});
 const client = url && key ? createClient(url, key) : null;
 const roleLabels = { owner: 'Proprietário', editor: 'Pode editar', viewer: 'Somente leitura' };
 const kindLabels = { receita: 'Receita', despesa: 'Despesa', tarefa: 'Tarefa', nota: 'Nota' };
+const suggestedCategories = {
+  financas: ['Alimentação', 'Moradia', 'Transporte', 'Saúde', 'Lazer', 'Educação'],
+  casamento: ['Local', 'Serviços contratados', 'Convidados', 'Cerimônia', 'Recepção'],
+  apartamento: ['Busca', 'Documentação', 'Cozinha', 'Quarto', 'Sala', 'Reforma', 'Manutenção'],
+  trabalho: ['Projetos', 'Entregas', 'Reuniões', 'Carreira', 'Estudos', 'Rotina'],
+};
 
 function messageOf(error) {
   return error?.message || 'Não foi possível concluir a operação.';
@@ -37,7 +48,7 @@ function Setup() {
   </div></main>;
 }
 
-function Auth() {
+function Auth({ sessionError }) {
   const [signup, setSignup] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -47,19 +58,24 @@ function Auth() {
   async function submit(event) {
     event.preventDefault();
     setBusy(true); setError(''); setNotice('');
-    const result = signup
-      ? await client.auth.signUp({ email: email.trim(), password })
-      : await client.auth.signInWithPassword({ email: email.trim(), password });
-    if (result.error) setError(messageOf(result.error));
-    else if (signup && !result.data.session) setNotice('Confira seu e-mail e confirme o cadastro antes de entrar.');
-    setBusy(false);
+    try {
+      const result = signup
+        ? await client.auth.signUp({ email: email.trim(), password })
+        : await client.auth.signInWithPassword({ email: email.trim(), password });
+      if (result.error) throw result.error;
+      if (signup && !result.data.session) setNotice('Confira seu e-mail e confirme o cadastro antes de entrar.');
+    } catch (authError) {
+      setError(messageOf(authError));
+    } finally { setBusy(false); }
   }
   async function google() {
     setBusy(true); setError('');
-    const { error: authError } = await client.auth.signInWithOAuth({
-      provider: 'google', options: { redirectTo: window.location.origin },
-    });
-    if (authError) { setError(messageOf(authError)); setBusy(false); }
+    try {
+      const { error: authError } = await client.auth.signInWithOAuth({
+        provider: 'google', options: { redirectTo: window.location.origin },
+      });
+      if (authError) throw authError;
+    } catch (authError) { setError(messageOf(authError)); setBusy(false); }
   }
   return <main className="center auth-layout">
     <div className="intro"><span className="eyebrow">ENTRE NÓS</span><h1>A vida acontece.<br />A gente organiza.</h1>
@@ -76,7 +92,7 @@ function Auth() {
         {signup ? 'Já tenho uma conta' : 'Ainda não tenho conta'}
       </button>
       {notice && <p className="notice" role="status">{notice}</p>}
-      {error && <p className="error" role="alert">{error}</p>}
+      {(error || sessionError) && <p className="error" role="alert">{error || sessionError}</p>}
     </section>
   </main>;
 }
@@ -90,6 +106,8 @@ function App() {
   const [area, setArea] = useState('financas');
   const [entries, setEntries] = useState([]);
   const [entriesStatus, setEntriesStatus] = useState('idle');
+  const [dataSpaceId, setDataSpaceId] = useState('');
+  const [dataUserId, setDataUserId] = useState('');
   const [members, setMembers] = useState([]);
   const [pendingInvites, setPendingInvites] = useState([]);
   const [version, setVersion] = useState(0);
@@ -103,6 +121,7 @@ function App() {
   const [inviteRole, setInviteRole] = useState('viewer');
   const [month, setMonth] = useState(localDate().slice(0, 7));
   const [editing, setEditing] = useState(null);
+  const [filters, setFilters] = useState({ query: '', kind: 'todos', status: 'todos' });
   const [form, setForm] = useState({ kind: 'despesa', title: '', category: '', details: '', entry_date: localDate(), amount: '' });
   const active = spaces.find((space) => space.id === spaceId);
   const canEdit = active && active.role !== 'viewer';
@@ -115,6 +134,8 @@ function App() {
       if (!activeEffect) return;
       if (sessionError) setError(messageOf(sessionError));
       setSession(data.session); setAuthLoading(false);
+    }).catch((sessionError) => {
+      if (activeEffect) { setError(messageOf(sessionError)); setAuthLoading(false); }
     });
     const { data } = client.auth.onAuthStateChange((_event, next) => {
       setSession(next); setAuthLoading(false);
@@ -127,27 +148,36 @@ function App() {
     let current = true;
     async function load() {
       setLoading(true);
-      const [memberships, invites] = await Promise.all([
-        client.from('space_members').select('role, spaces(id, name, owner_id)').eq('user_id', session.user.id),
-        client.from('space_invitations').select('id, role, created_at').eq('email', session.user.email.toLowerCase()),
-      ]);
-      if (!current) return;
-      if (memberships.error || invites.error) {
+      if (!session.user.email) {
         setSpaces([]); setInvitations([]); setSpaceId('');
-        setError(messageOf(memberships.error || invites.error));
-      } else {
+        setError('Sua conta não possui um e-mail disponível para convites.');
+        setLoading(false);
+        return;
+      }
+      try {
+        const [memberships, invites] = await Promise.all([
+          client.from('space_members').select('role, spaces(id, name, owner_id)').eq('user_id', session.user.id),
+          client.from('space_invitations').select('id, role, created_at').eq('email', session.user.email.toLowerCase()),
+        ]);
+        if (memberships.error || invites.error) throw memberships.error || invites.error;
+        if (!current) return;
         const nextSpaces = memberships.data.filter((item) => item.spaces).map((item) => ({ ...item.spaces, role: item.role }));
         setSpaces(nextSpaces); setInvitations(invites.data);
         setSpaceId((previous) => nextSpaces.some((item) => item.id === previous) ? previous : nextSpaces[0]?.id || '');
+      } catch (loadError) {
+        if (!current) return;
+        setSpaces([]); setInvitations([]); setSpaceId('');
+        setError(messageOf(loadError));
+      } finally {
+        if (current) setLoading(false);
       }
-      setLoading(false);
     }
     load();
     return () => { current = false; };
   }, [session, version]);
 
   useEffect(() => {
-    setEntries([]); setMembers([]); setPendingInvites([]); setEntriesStatus('idle'); setEditing(null);
+    setEntries([]); setMembers([]); setPendingInvites([]); setEntriesStatus('idle'); setDataSpaceId(''); setDataUserId('');
     if (!session || !spaceId) return;
     let current = true;
     async function load() {
@@ -160,7 +190,7 @@ function App() {
         ]);
         if (membershipResult.error) throw membershipResult.error;
         if (invitationResult.error) throw invitationResult.error;
-        if (current) { setEntries(loaded); setMembers(membershipResult.data); setPendingInvites(invitationResult.data); setEntriesStatus('ready'); }
+        if (current) { setEntries(loaded); setMembers(membershipResult.data); setPendingInvites(invitationResult.data); setDataSpaceId(spaceId); setDataUserId(session.user.id); setEntriesStatus('ready'); }
       } catch (loadError) {
         if (current) { setError(messageOf(loadError)); setEntriesStatus('error'); }
       } finally {
@@ -173,7 +203,7 @@ function App() {
 
   function resetForm(nextArea = area) {
     setEditing(null);
-    setForm({ kind: nextArea === 'financas' ? 'despesa' : 'tarefa', title: '', category: '', details: '', entry_date: localDate(), amount: '' });
+    setForm({ kind: nextArea === 'financas' ? 'despesa' : 'tarefa', title: '', category: '', details: '', entry_date: nextArea === 'financas' ? localDate() : '', amount: '' });
   }
   async function perform(action, success) {
     setBusy(true); setError(''); setNotice('');
@@ -190,7 +220,7 @@ function App() {
     event.preventDefault();
     await perform(async () => {
       const id = check(await client.rpc('create_space', { space_name: spaceName }));
-      setSpaceName(''); setSpaceId(id);
+      setSpaceName(''); setSpaceId(id); resetForm();
     }, 'Espaço criado. Ele é privado até você convidar alguém.');
   }
   async function sendInvite(event) {
@@ -225,35 +255,41 @@ function App() {
   }
   async function deleteEntry(entry) {
     if (!window.confirm(`Excluir “${entry.title}”? Esta ação não pode ser desfeita.`)) return;
-    await perform(async () => { check(await client.from('entries').delete().eq('id', entry.id).select('id').single()); }, 'Registro excluído.');
+    await perform(async () => {
+      check(await client.from('entries').delete().eq('id', entry.id).select('id').single());
+      if (editing === entry.id) resetForm();
+    }, 'Registro excluído.');
   }
   async function toggleEntry(entry) {
     await perform(async () => { check(await client.from('entries').update({ done: !entry.done }).eq('id', entry.id).select('id').single()); });
   }
-  function exportSpace() {
-    const data = JSON.stringify({ format: 'entre-nos-entries-v1', exported_at: new Date().toISOString(), space_name: active.name, entries }, null, 2);
-    const blob = new Blob([data], { type: 'application/json' });
+  function download(data, type, extension) {
+    const blob = new Blob([data], { type });
     const objectUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.href = objectUrl; link.download = `entre-nos-${localDate()}.json`;
+    link.href = objectUrl; link.download = `entre-nos-${localDate()}.${extension}`;
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
     setNotice('Exportação iniciada. O arquivo não é criptografado; guarde-o em local seguro.');
   }
+  function exportSpace() {
+    download(JSON.stringify({ format: 'entre-nos-entries-v1', exported_at: new Date().toISOString(), space_name: active.name, entries }, null, 2), 'application/json', 'json');
+  }
 
   if (!client) return <Setup />;
   if (authLoading) return <main className="center">Carregando…</main>;
-  if (!session) return <Auth />;
+  if (!session) return <Auth sessionError={error} />;
 
-  const displayed = entries.filter((entry) => entry.area === area)
+  const areaEntries = entries.filter((entry) => entry.area === area);
+  const displayed = filterEntries(areaEntries, filters)
     .sort((a, b) => (b.entry_date || b.created_at).localeCompare(a.entry_date || a.created_at));
-  const summary = totals(displayed, month);
+  const summary = totals(areaEntries, month);
   return <div className="app">
     <aside className="sidebar">
       <div className="brand"><span className="brand-icon">✳</span><div><strong>entre nós</strong><small>seu espaço de planos</small></div></div>
       <p className="nav-label">ORGANIZAÇÃO</p>
       <nav>{Object.entries(areas).map(([id, item]) =>
-        <button key={id} className={`nav-item ${area === id ? 'selected' : ''}`} onClick={() => { setArea(id); resetForm(id); }}>
+        <button key={id} className={`nav-item ${area === id ? 'selected' : ''}`} onClick={() => { setArea(id); resetForm(id); setFilters({ query: '', kind: 'todos', status: 'todos' }); }}>
           <span>{item.icon}</span>{item.label}
         </button>)}</nav>
       <div className="sidebar-bottom"><span className="nav-label">SUA CONTA</span><p className="account">{session.user.email}</p>
@@ -262,7 +298,7 @@ function App() {
     <main className="content">
       <header className="topbar"><div><span className="eyebrow">SEU ORGANIZADOR PESSOAL</span><h1>{areas[area].label}</h1>
         <p>{areas[area].description}</p></div><div className="space-picker">
-          <label>Espaço<select value={spaceId} onChange={(e) => { setSpaceId(e.target.value); setShowSharing(false); }}>
+          <label>Espaço<select value={spaceId} onChange={(e) => { setSpaceId(e.target.value); setShowSharing(false); resetForm(); setFilters({ query: '', kind: 'todos', status: 'todos' }); }}>
             {!spaces.length && <option value="">Nenhum espaço</option>}
             {spaces.map((space) => <option value={space.id} key={space.id}>{space.name} · {roleLabels[space.role]}</option>)}
           </select></label>
@@ -275,10 +311,10 @@ function App() {
         <div><h2>Seus espaços</h2><p>Crie espaços separados para informações privadas e compartilhadas. O convite concede acesso a <strong>todas as áreas</strong> do espaço.</p></div>
         <form className="inline" onSubmit={createSpace}><input aria-label="Nome do novo espaço" placeholder="Ex.: Pessoal ou Nosso lar" maxLength="80" value={spaceName} onChange={(e) => setSpaceName(e.target.value)} required /><button disabled={busy}>Criar espaço</button></form>
         {invitations.map((invite) => <div className="invite-row" key={invite.id}><span>Você recebeu um convite · {roleLabels[invite.role]}</span><button disabled={busy} onClick={() => perform(async () => {
-          const id = check(await client.rpc('accept_invitation', { invitation_id: invite.id })); setSpaceId(id);
+          const id = check(await client.rpc('accept_invitation', { invitation_id: invite.id })); setSpaceId(id); resetForm();
         }, 'Convite aceito.')}>Aceitar convite</button></div>)}
       </section>
-      {active && showSharing && <section className="card sharing">
+      {active && showSharing && dataSpaceId === spaceId && dataUserId === session.user.id && <section className="card sharing">
         <div className="section-title"><div><h2>Compartilhamento de {active.name}</h2><p>Permissões valem para todas as áreas deste espaço.</p></div><span className="tag">{roleLabels[active.role]}</span></div>
         <p className="muted">Participantes: {members.length}. Identificadores são exibidos até existir uma lista de perfis.</p>
         {members.map((member) => <div className="member" key={member.user_id}><span>{member.user_id === session.user.id ? 'Você' : member.user_id} · {roleLabels[member.role]}</span>
@@ -294,8 +330,10 @@ function App() {
           }, 'Convite cancelado.')}>Cancelar</button></div>)}</>}
       </section>}
       {active && entriesStatus === 'error' && <p className="error">Não foi possível carregar os registros. Atualize a página para tentar novamente.</p>}
-      {active && entriesStatus === 'ready' && <>
-        <div className="export-row"><button className="secondary" onClick={exportSpace}>Exportar registros deste espaço</button><span>Arquivo JSON sem criptografia; não inclui contas nem permissões.</span></div>
+      {active && entriesStatus === 'ready' && dataSpaceId === spaceId && dataUserId === session.user.id && <>
+        <div className="export-row"><button className="secondary" onClick={exportSpace}>Exportar JSON do espaço</button>
+          <button className="secondary" onClick={() => download(entriesCsv(entries), 'text/csv;charset=utf-8', 'csv')}>Exportar CSV do espaço</button>
+          <span>Todos os registros, sem criptografia; não inclui contas nem permissões.</span></div>
         {area === 'financas' && <section className="financial-summary">
           <div className="summary-heading"><div><span className="eyebrow">VISÃO DO MÊS</span><h2>Um retrato das suas movimentações</h2></div>
             <label>Mês<input type="month" value={month} onChange={(e) => { if (e.target.value) setMonth(e.target.value); }} /></label></div>
@@ -304,10 +342,18 @@ function App() {
             <div className="metric"><span>Diferença no mês</span><strong>{currency(summary.income - summary.expense)}</strong></div></div>
           <p>Considera somente receitas e despesas lançadas neste espaço e mês. Não representa saldo bancário, patrimônio ou fatura.</p>
         </section>}
+        <AreaOverview area={area} entries={areaEntries} month={month} today={localDate()} />
         <div className="workspace-grid">
           <section className="card">
             <div className="section-title"><div><span className="eyebrow">SEUS REGISTROS</span><h2>{area === 'financas' ? 'Movimentações e tarefas' : 'Planos e tarefas'}</h2></div><span className="tag">{displayed.length} registros</span></div>
-            {!displayed.length && <div className="empty"><span>✳</span><h3>Um bom começo é por aqui.</h3><p>Adicione o primeiro registro para tirar seus planos do papel.</p></div>}
+            <div className="filters">
+              <label>Buscar<input value={filters.query} onChange={(e) => setFilters({ ...filters, query: e.target.value })} placeholder="Título, categoria ou observação" /></label>
+              <label>Tipo<select value={filters.kind} onChange={(e) => setFilters({ ...filters, kind: e.target.value })}><option value="todos">Todos</option>
+                {area === 'financas' && <><option value="receita">Receita</option><option value="despesa">Despesa</option></>}
+                <option value="tarefa">Tarefa</option><option value="nota">Nota</option></select></label>
+              <label>Situação<select value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}><option value="todos">Todos</option><option value="pendente">Tarefas pendentes</option><option value="concluida">Tarefas concluídas</option></select></label>
+            </div>
+            {!displayed.length && <div className="empty"><span>✳</span><h3>{areaEntries.length ? 'Nenhum registro corresponde aos filtros.' : 'Um bom começo é por aqui.'}</h3><p>{areaEntries.length ? 'Ajuste a busca ou os filtros para ver outros registros.' : 'Adicione o primeiro registro para tirar seus planos do papel.'}</p></div>}
             {displayed.map((entry) => <article className="entry" key={entry.id}>
               <div className="entry-main"><span className={`entry-icon ${entry.kind}`}>{entry.kind === 'tarefa' ? '✓' : entry.kind === 'receita' ? '↗' : entry.kind === 'despesa' ? '↘' : '✎'}</span>
                 <div><h3 className={entry.done && entry.kind === 'tarefa' ? 'done' : ''}>{entry.title}</h3>
@@ -325,7 +371,8 @@ function App() {
                 <option value="tarefa">Tarefa</option><option value="nota">Nota</option>
               </select></label>
               <label>Título<input value={form.title} maxLength="120" onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="Ex.: mercado, visita, reunião…" required /></label>
-              <label>Categoria <span className="muted">opcional</span><input value={form.category} maxLength="80" onChange={(e) => setForm({ ...form, category: e.target.value })} placeholder="Ex.: alimentação" /></label>
+              <label>Categoria <span className="muted">opcional; escolha uma sugestão ou crie a sua</span><input list="category-suggestions" value={form.category} maxLength="80" onChange={(e) => setForm({ ...form, category: e.target.value })} placeholder="Ex.: alimentação" /></label>
+              <datalist id="category-suggestions">{suggestedCategories[area].map((category) => <option key={category} value={category} />)}</datalist>
               {(form.kind === 'receita' || form.kind === 'despesa') && <label>Valor em R$<input inputMode="decimal" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder="0,00" required /></label>}
               <label>Data{form.kind === 'nota' || form.kind === 'tarefa' ? ' (opcional)' : ''}<input type="date" value={form.entry_date} onChange={(e) => setForm({ ...form, entry_date: e.target.value })} /></label>
               <label>Observações <span className="muted">opcional</span><textarea rows="3" maxLength="4000" value={form.details} onChange={(e) => setForm({ ...form, details: e.target.value })} /></label>
@@ -333,7 +380,7 @@ function App() {
               {editing && <button type="button" className="secondary" onClick={() => resetForm()}>Cancelar edição</button>}
             </form>}</section>
         </div>
-        <p className="footnote">Esta é uma versão inicial. Importação, recorrências, cartões, aprovações, anexos, investimentos e integrações ainda não estão disponíveis.</p>
+        <p className="footnote">Esta é uma versão inicial. Importação, recorrências, cartões, aprovações, anexos, investimentos e integrações ainda não estão disponíveis. Os painéis consideram somente este espaço e não alteram registros.</p>
       </>}
     </main>
   </div>;

@@ -5,6 +5,10 @@ export const areas = {
   trabalho: { label: 'Trabalho', icon: '▧', description: 'Prioridades e planos profissionais.' },
 };
 
+export function publicKey(env) {
+  return env.VITE_SUPABASE_PUBLISHABLE_KEY || env.VITE_SUPABASE_ANON_KEY;
+}
+
 export function parseMoney(value) {
   const input = value.trim();
   if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{1,2})?$/.test(input)) return null;

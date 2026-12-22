@@ -2,6 +2,8 @@
 
 Documento inicial baseado na conversa. As funcionalidades planejadas abaixo não são uma promessa de que já estão implementadas: consulte o README para o estado real. Não há necessidade de registrar valores pessoais neste documento.
 
+O [diagnóstico e a métrica de valor](diagnostico-e-valor.md) registram a cobertura atual e suas limitações; as histórias implementadas em código estão em [historias/](historias/).
+
 ## Objetivo
 
 Organizar finanças, casamento, apartamento e trabalho, com dados persistidos online, contas individuais e compartilhamento selecionável. A aplicação deve apoiar decisões, não substituir aconselhamento financeiro individual.
