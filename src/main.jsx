@@ -452,7 +452,7 @@ function App() {
       {active && entriesStatus === 'ready' && dataSpaceId === spaceId && dataUserId === session.user.id && <>
         <div className="export-row"><button className="secondary" onClick={exportSpace}>Exportar JSON do espaço</button>
           <button className="secondary" onClick={() => download(entriesCsv(entries), 'text/csv;charset=utf-8', 'csv')}>Exportar CSV do espaço</button>
-          <span>Todos os registros, sem criptografia; não inclui contas nem permissões.</span></div>
+          <span>Registros carregados, sem criptografia; não inclui contas nem permissões e não é backup.</span></div>
         {area === 'financas' && <section className="financial-summary">
           <div className="summary-heading"><div><span className="eyebrow">VISÃO DO MÊS</span><h2>Um retrato das suas movimentações</h2></div>
             <label>Mês<input type="month" value={month} onChange={(e) => { if (e.target.value) setMonth(e.target.value); }} /></label></div>
