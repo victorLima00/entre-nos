@@ -1,0 +1,52 @@
+# Entre Nós
+
+Organizador pessoal para finanças, casamento, apartamento e trabalho. A [visão e os requisitos](docs/visao-e-requisitos.md) registram o que foi discutido e as questões em aberto.
+
+## Situação da primeira versão
+
+O código inclui cadastro e login por e-mail/senha ou Google **após configurar os provedores**, espaços privados que podem ser compartilhados com leitura ou edição, e tarefas e notas nas quatro áreas. Em Finanças, também permite registrar receitas e despesas manuais e calcular a diferença no mês. Cada proprietário pode cancelar convites pendentes e remover participantes. A exportação produz um JSON não criptografado dos registros de um espaço; ainda não há restauração automática.
+
+O convite é criado no aplicativo, **não é enviado por e-mail**: a pessoa deve criar uma conta com o e-mail convidado, confirmá-lo e aceitar o convite dentro do aplicativo. O acesso vale para **todas as áreas do espaço**. Para manter Trabalho privado, por exemplo, registre-o em um espaço separado que você não compartilhe. O acesso de leitura também permite exportar os registros que a pessoa pode ver.
+
+O resumo financeiro é apenas a soma dos lançamentos manuais do mês no espaço selecionado. Não é saldo bancário nem patrimônio, não calcula dívidas, contas, cartão ou fatura, e depende dos dados informados. Não lança investimentos, transferências ou pagamentos automaticamente e não fornece recomendações de investimento.
+
+**Ainda não implementados:** importação CSV/OFX/PDF, recorrências, bancos/Open Finance, contas e cartões, parcelas, benefícios, investimentos, dívidas, metas, divisão de despesas, vínculos financeiros com projetos, fornecedores, convidados, anexos, aprovações, calendário e Google Calendar. Notas e tarefas genéricas não substituem esses fluxos. O plano completo está na documentação.
+
+**Ainda não implantado nem testado com um Supabase real.** O esquema de permissões e os fluxos de compartilhamento precisam ser testados com contas e dados fictícios antes de cadastrar dados sensíveis. Um build e testes locais bem-sucedidos não demonstram que a implantação, o banco ou as políticas estão corretos.
+
+## Antes de usar dados reais
+
+1. Crie um projeto próprio no [Supabase](https://supabase.com/), no plano gratuito. Nunca compartilhe senha, chave secreta ou `service_role`.
+2. Em **SQL Editor**, revise e execute o conteúdo de [supabase/schema.sql](supabase/schema.sql) **uma única vez em um projeto novo**. Ele cria tabelas, funções e políticas de acesso; não foi feito para ser reexecutado sobre dados existentes.
+3. Mantenha a confirmação de e-mail habilitada. Sem e-mail confirmado não é possível criar espaços nem aceitar convites. O [SMTP padrão do Supabase](https://supabase.com/docs/guides/auth/auth-smtp) só envia para endereços autorizados da equipe e possui limites baixos. Para confirmar contas externas, configure um SMTP apropriado; verifique custos e limites antes de escolhê-lo. Não desative confirmação como atalho.
+4. Copie `.env.example` para `.env.local` dentro do projeto e preencha com a URL do projeto e sua chave **pública** (`anon` ou publishable). Valores `VITE_` ficam visíveis no navegador. Jamais coloque nelas uma chave secreta ou `service_role`.
+5. Execute localmente:
+
+   ```sh
+   cd /Users/victor/Documents/organizador-pessoal
+   npm install --cache "$PWD/.npm-cache"
+   npm run dev
+   ```
+
+   Abra o endereço local informado pelo Vite. Os comandos não exigem instalação global.
+6. Configure a URL local e, depois, a URL de produção em **Authentication → URL Configuration** no Supabase. Para Google, configure o provedor no Supabase e um cliente OAuth no Google Cloud conforme a [documentação oficial](https://supabase.com/docs/guides/auth/social-sign-in/auth-google). Guarde o segredo OAuth somente na configuração segura do provedor, nunca no projeto ou no chat. Login Google não é integração com Google Calendar.
+7. Teste com dados fictícios: crie duas contas com e-mails confirmados, um espaço privado e um compartilhado; confirme que a outra conta não acessa o privado, que leitura não permite escrita, que edição permite escrita, e que o acesso deixa de funcionar após remoção. Teste também convites cancelados e tentativas de acesso por uma terceira conta. Até haver validação dessas políticas em um banco real, não use dados reais.
+
+Para publicar, será necessária uma conta própria de hospedagem, como [Vercel Hobby](https://vercel.com/docs/plans/hobby), e as duas variáveis públicas configuradas no ambiente de build. O plano gratuito é para uso pessoal e tem limites. Configure também as URLs de redirecionamento no Supabase e no Google. Consulte [deploy de Vite](https://vercel.com/docs/frameworks/frontend/vite). Publicação, confirmação de e-mail e Google exigem ações nas contas dos respectivos serviços e ainda não foram realizados.
+
+## Dados e limitações
+
+- Serviços gratuitos podem mudar, limitar uso ou suspender projetos inativos. O [Supabase Free](https://supabase.com/pricing) não inclui backups automáticos. A disponibilidade e a preservação dos dados não são garantidas.
+- Exporte periodicamente **cada espaço** após conferir o conteúdo e guarde cópias protegidas fora do aplicativo. O JSON é texto legível e não inclui usuários, convites ou permissões; ainda não há função para importá-lo. Isso não substitui um backup testado e restaurável do banco. Estabeleça e teste um procedimento de backup/restauração antes de depender do serviço.
+- Uma pessoa com permissão de edição pode alterar e excluir registros do espaço inteiro. A exclusão não tem lixeira ou desfazer. Proprietários podem remover acesso, mas não podem recolher cópias ou capturas já feitas.
+- Não registre dados confidenciais do trabalho sem autorização da organização. Não coloque credenciais bancárias no aplicativo.
+- Os dados são enviados ao projeto Supabase configurado; o aplicativo não oferece criptografia de ponta a ponta. Verifique a política de privacidade dos serviços escolhidos.
+
+## Verificação local
+
+```sh
+npm test
+npm run build
+```
+
+Os testes automatizados atuais cobrem apenas conversão de valores e resumo mensal. A interface de cadastro de despesa e o resumo também foram exercitados com uma API fictícia local. Isso não substitui testes com Supabase real, segurança, autorização ou recuperação de dados.

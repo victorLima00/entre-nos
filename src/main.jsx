@@ -1,0 +1,342 @@
+import React, { useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { createClient } from '@supabase/supabase-js';
+import { areas, currency, localDate, parseMoney, totals } from './domain.js';
+import './style.css';
+
+const url = import.meta.env.VITE_SUPABASE_URL;
+const key = import.meta.env.VITE_SUPABASE_ANON_KEY;
+const client = url && key ? createClient(url, key) : null;
+const roleLabels = { owner: 'Proprietário', editor: 'Pode editar', viewer: 'Somente leitura' };
+const kindLabels = { receita: 'Receita', despesa: 'Despesa', tarefa: 'Tarefa', nota: 'Nota' };
+
+function messageOf(error) {
+  return error?.message || 'Não foi possível concluir a operação.';
+}
+
+async function allEntries(spaceId) {
+  const rows = [];
+  let cursor = null;
+  for (;;) {
+    let query = client.from('entries').select('*').eq('space_id', spaceId).order('id').limit(500);
+    if (cursor) query = query.gt('id', cursor);
+    const { data, error } = await query;
+    if (error) throw error;
+    if (!data.length) return rows;
+    rows.push(...data);
+    cursor = data[data.length - 1].id;
+  }
+}
+
+function Setup() {
+  return <main className="center"><div className="setup card">
+    <span className="eyebrow">ENTRE NÓS</span>
+    <h1>Um lugar para organizar a vida.</h1>
+    <p>Para começar, configure o Supabase seguindo o README do projeto. Seus dados não são enviados enquanto a conexão não estiver configurada.</p>
+    <p className="notice">A configuração online exige contas próprias nos serviços de hospedagem e banco de dados.</p>
+  </div></main>;
+}
+
+function Auth() {
+  const [signup, setSignup] = useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true); setError(''); setNotice('');
+    const result = signup
+      ? await client.auth.signUp({ email: email.trim(), password })
+      : await client.auth.signInWithPassword({ email: email.trim(), password });
+    if (result.error) setError(messageOf(result.error));
+    else if (signup && !result.data.session) setNotice('Confira seu e-mail e confirme o cadastro antes de entrar.');
+    setBusy(false);
+  }
+  async function google() {
+    setBusy(true); setError('');
+    const { error: authError } = await client.auth.signInWithOAuth({
+      provider: 'google', options: { redirectTo: window.location.origin },
+    });
+    if (authError) { setError(messageOf(authError)); setBusy(false); }
+  }
+  return <main className="center auth-layout">
+    <div className="intro"><span className="eyebrow">ENTRE NÓS</span><h1>A vida acontece.<br />A gente organiza.</h1>
+      <p>Seus planos, suas finanças e os próximos capítulos, em um só lugar.</p></div>
+    <section className="card auth-card">
+      <span className="eyebrow">BEM-VINDO(A)</span><h2>{signup ? 'Crie sua conta' : 'Entre na sua conta'}</h2>
+      <form onSubmit={submit} className="stack">
+        <label>E-mail<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required /></label>
+        <label>Senha<input type="password" autoComplete={signup ? 'new-password' : 'current-password'} minLength="6" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
+        <button disabled={busy}>{signup ? 'Criar conta' : 'Entrar'}</button>
+      </form>
+      <button className="secondary wide" disabled={busy} onClick={google}>Continuar com Google</button>
+      <button className="link" onClick={() => { setSignup(!signup); setError(''); setNotice(''); }}>
+        {signup ? 'Já tenho uma conta' : 'Ainda não tenho conta'}
+      </button>
+      {notice && <p className="notice" role="status">{notice}</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+    </section>
+  </main>;
+}
+
+function App() {
+  const [session, setSession] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [spaces, setSpaces] = useState([]);
+  const [invitations, setInvitations] = useState([]);
+  const [spaceId, setSpaceId] = useState('');
+  const [area, setArea] = useState('financas');
+  const [entries, setEntries] = useState([]);
+  const [entriesStatus, setEntriesStatus] = useState('idle');
+  const [members, setMembers] = useState([]);
+  const [pendingInvites, setPendingInvites] = useState([]);
+  const [version, setVersion] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [showSharing, setShowSharing] = useState(false);
+  const [spaceName, setSpaceName] = useState('');
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState('viewer');
+  const [month, setMonth] = useState(localDate().slice(0, 7));
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState({ kind: 'despesa', title: '', category: '', details: '', entry_date: localDate(), amount: '' });
+  const active = spaces.find((space) => space.id === spaceId);
+  const canEdit = active && active.role !== 'viewer';
+  const refresh = () => setVersion((value) => value + 1);
+
+  useEffect(() => {
+    if (!client) return;
+    let activeEffect = true;
+    client.auth.getSession().then(({ data, error: sessionError }) => {
+      if (!activeEffect) return;
+      if (sessionError) setError(messageOf(sessionError));
+      setSession(data.session); setAuthLoading(false);
+    });
+    const { data } = client.auth.onAuthStateChange((_event, next) => {
+      setSession(next); setAuthLoading(false);
+    });
+    return () => { activeEffect = false; data.subscription.unsubscribe(); };
+  }, []);
+
+  useEffect(() => {
+    if (!session) { setSpaces([]); setInvitations([]); setSpaceId(''); setEntries([]); return; }
+    let current = true;
+    async function load() {
+      setLoading(true);
+      const [memberships, invites] = await Promise.all([
+        client.from('space_members').select('role, spaces(id, name, owner_id)').eq('user_id', session.user.id),
+        client.from('space_invitations').select('id, role, created_at').eq('email', session.user.email.toLowerCase()),
+      ]);
+      if (!current) return;
+      if (memberships.error || invites.error) {
+        setSpaces([]); setInvitations([]); setSpaceId('');
+        setError(messageOf(memberships.error || invites.error));
+      } else {
+        const nextSpaces = memberships.data.filter((item) => item.spaces).map((item) => ({ ...item.spaces, role: item.role }));
+        setSpaces(nextSpaces); setInvitations(invites.data);
+        setSpaceId((previous) => nextSpaces.some((item) => item.id === previous) ? previous : nextSpaces[0]?.id || '');
+      }
+      setLoading(false);
+    }
+    load();
+    return () => { current = false; };
+  }, [session, version]);
+
+  useEffect(() => {
+    setEntries([]); setMembers([]); setPendingInvites([]); setEntriesStatus('idle'); setEditing(null);
+    if (!session || !spaceId) return;
+    let current = true;
+    async function load() {
+      setLoading(true); setEntriesStatus('loading');
+      try {
+        const [loaded, membershipResult, invitationResult] = await Promise.all([
+          allEntries(spaceId),
+          client.from('space_members').select('user_id, role').eq('space_id', spaceId),
+          client.from('space_invitations').select('id, email, role').eq('space_id', spaceId),
+        ]);
+        if (membershipResult.error) throw membershipResult.error;
+        if (invitationResult.error) throw invitationResult.error;
+        if (current) { setEntries(loaded); setMembers(membershipResult.data); setPendingInvites(invitationResult.data); setEntriesStatus('ready'); }
+      } catch (loadError) {
+        if (current) { setError(messageOf(loadError)); setEntriesStatus('error'); }
+      } finally {
+        if (current) setLoading(false);
+      }
+    }
+    load();
+    return () => { current = false; };
+  }, [session, spaceId, version]);
+
+  function resetForm(nextArea = area) {
+    setEditing(null);
+    setForm({ kind: nextArea === 'financas' ? 'despesa' : 'tarefa', title: '', category: '', details: '', entry_date: localDate(), amount: '' });
+  }
+  async function perform(action, success) {
+    setBusy(true); setError(''); setNotice('');
+    try {
+      await action();
+      if (success) setNotice(success);
+      refresh();
+    } catch (operationError) { setError(messageOf(operationError)); }
+    finally { setBusy(false); }
+  }
+  function check(result) { if (result.error) throw result.error; return result.data; }
+
+  async function createSpace(event) {
+    event.preventDefault();
+    await perform(async () => {
+      const id = check(await client.rpc('create_space', { space_name: spaceName }));
+      setSpaceName(''); setSpaceId(id);
+    }, 'Espaço criado. Ele é privado até você convidar alguém.');
+  }
+  async function sendInvite(event) {
+    event.preventDefault();
+    await perform(async () => {
+      check(await client.from('space_invitations').insert({ space_id: spaceId, email: inviteEmail.trim().toLowerCase(), role: inviteRole }));
+      setInviteEmail('');
+    }, 'Convite criado. Avise a pessoa: o aplicativo ainda não envia e-mails de convite.');
+  }
+  async function saveEntry(event) {
+    event.preventDefault();
+    const financial = form.kind === 'receita' || form.kind === 'despesa';
+    const amount = financial ? parseMoney(form.amount) : null;
+    if (financial && !amount) { setError('Informe um valor positivo em reais, por exemplo 1.234,56.'); return; }
+    if (financial && !form.entry_date) { setError('Informe a data do lançamento.'); return; }
+    const payload = {
+      space_id: spaceId, area, kind: form.kind, title: form.title.trim(),
+      category: form.category.trim(), details: form.details.trim(),
+      entry_date: form.entry_date || null, amount_cents: amount,
+    };
+    if (!payload.title) { setError('Informe um título.'); return; }
+    await perform(async () => {
+      if (editing) check(await client.from('entries').update(payload).eq('id', editing).select('id').single());
+      else check(await client.from('entries').insert({ ...payload, created_by: session.user.id }));
+      resetForm();
+    }, editing ? 'Registro atualizado.' : 'Registro salvo.');
+  }
+  function editEntry(entry) {
+    setEditing(entry.id);
+    setForm({ ...entry, entry_date: entry.entry_date || '', amount: entry.amount_cents ? (Number(entry.amount_cents) / 100).toFixed(2).replace('.', ',') : '' });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  async function deleteEntry(entry) {
+    if (!window.confirm(`Excluir “${entry.title}”? Esta ação não pode ser desfeita.`)) return;
+    await perform(async () => { check(await client.from('entries').delete().eq('id', entry.id).select('id').single()); }, 'Registro excluído.');
+  }
+  async function toggleEntry(entry) {
+    await perform(async () => { check(await client.from('entries').update({ done: !entry.done }).eq('id', entry.id).select('id').single()); });
+  }
+  function exportSpace() {
+    const data = JSON.stringify({ format: 'entre-nos-entries-v1', exported_at: new Date().toISOString(), space_name: active.name, entries }, null, 2);
+    const blob = new Blob([data], { type: 'application/json' });
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl; link.download = `entre-nos-${localDate()}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    setNotice('Exportação iniciada. O arquivo não é criptografado; guarde-o em local seguro.');
+  }
+
+  if (!client) return <Setup />;
+  if (authLoading) return <main className="center">Carregando…</main>;
+  if (!session) return <Auth />;
+
+  const displayed = entries.filter((entry) => entry.area === area)
+    .sort((a, b) => (b.entry_date || b.created_at).localeCompare(a.entry_date || a.created_at));
+  const summary = totals(displayed, month);
+  return <div className="app">
+    <aside className="sidebar">
+      <div className="brand"><span className="brand-icon">✳</span><div><strong>entre nós</strong><small>seu espaço de planos</small></div></div>
+      <p className="nav-label">ORGANIZAÇÃO</p>
+      <nav>{Object.entries(areas).map(([id, item]) =>
+        <button key={id} className={`nav-item ${area === id ? 'selected' : ''}`} onClick={() => { setArea(id); resetForm(id); }}>
+          <span>{item.icon}</span>{item.label}
+        </button>)}</nav>
+      <div className="sidebar-bottom"><span className="nav-label">SUA CONTA</span><p className="account">{session.user.email}</p>
+        <button className="link" onClick={() => perform(async () => { check(await client.auth.signOut()); })}>Sair</button></div>
+    </aside>
+    <main className="content">
+      <header className="topbar"><div><span className="eyebrow">SEU ORGANIZADOR PESSOAL</span><h1>{areas[area].label}</h1>
+        <p>{areas[area].description}</p></div><div className="space-picker">
+          <label>Espaço<select value={spaceId} onChange={(e) => { setSpaceId(e.target.value); setShowSharing(false); }}>
+            {!spaces.length && <option value="">Nenhum espaço</option>}
+            {spaces.map((space) => <option value={space.id} key={space.id}>{space.name} · {roleLabels[space.role]}</option>)}
+          </select></label>
+          {active && <button className="secondary" onClick={() => setShowSharing(!showSharing)}>Compartilhamento</button>}
+        </div></header>
+      {error && <p className="error" role="alert">{error}</p>}
+      {notice && <p className="notice" role="status">{notice}</p>}
+      {loading && <p className="muted" role="status">Atualizando informações…</p>}
+      <section className="card space-section">
+        <div><h2>Seus espaços</h2><p>Crie espaços separados para informações privadas e compartilhadas. O convite concede acesso a <strong>todas as áreas</strong> do espaço.</p></div>
+        <form className="inline" onSubmit={createSpace}><input aria-label="Nome do novo espaço" placeholder="Ex.: Pessoal ou Nosso lar" maxLength="80" value={spaceName} onChange={(e) => setSpaceName(e.target.value)} required /><button disabled={busy}>Criar espaço</button></form>
+        {invitations.map((invite) => <div className="invite-row" key={invite.id}><span>Você recebeu um convite · {roleLabels[invite.role]}</span><button disabled={busy} onClick={() => perform(async () => {
+          const id = check(await client.rpc('accept_invitation', { invitation_id: invite.id })); setSpaceId(id);
+        }, 'Convite aceito.')}>Aceitar convite</button></div>)}
+      </section>
+      {active && showSharing && <section className="card sharing">
+        <div className="section-title"><div><h2>Compartilhamento de {active.name}</h2><p>Permissões valem para todas as áreas deste espaço.</p></div><span className="tag">{roleLabels[active.role]}</span></div>
+        <p className="muted">Participantes: {members.length}. Identificadores são exibidos até existir uma lista de perfis.</p>
+        {members.map((member) => <div className="member" key={member.user_id}><span>{member.user_id === session.user.id ? 'Você' : member.user_id} · {roleLabels[member.role]}</span>
+          {active.role === 'owner' && member.role !== 'owner' && <button className="link danger" disabled={busy} onClick={() => {
+            if (window.confirm('Remover o acesso desta pessoa ao espaço?')) perform(async () => { check(await client.rpc('remove_member', { target_space: spaceId, target_user: member.user_id })); }, 'Acesso removido.');
+          }}>Remover acesso</button>}</div>)}
+        {active.role === 'owner' && <><form className="inline" onSubmit={sendInvite}>
+          <input type="email" aria-label="E-mail da pessoa convidada" placeholder="E-mail da pessoa" maxLength="254" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} required />
+          <select aria-label="Permissão do convite" value={inviteRole} onChange={(e) => setInviteRole(e.target.value)}><option value="viewer">Somente leitura</option><option value="editor">Pode editar</option></select>
+          <button disabled={busy}>Criar convite</button></form>
+          {pendingInvites.map((invite) => <div className="member" key={invite.id}><span>Convite pendente: {invite.email} · {roleLabels[invite.role]}</span><button className="link danger" disabled={busy} onClick={() => perform(async () => {
+            check(await client.from('space_invitations').delete().eq('id', invite.id).select('id').single());
+          }, 'Convite cancelado.')}>Cancelar</button></div>)}</>}
+      </section>}
+      {active && entriesStatus === 'error' && <p className="error">Não foi possível carregar os registros. Atualize a página para tentar novamente.</p>}
+      {active && entriesStatus === 'ready' && <>
+        <div className="export-row"><button className="secondary" onClick={exportSpace}>Exportar registros deste espaço</button><span>Arquivo JSON sem criptografia; não inclui contas nem permissões.</span></div>
+        {area === 'financas' && <section className="financial-summary">
+          <div className="summary-heading"><div><span className="eyebrow">VISÃO DO MÊS</span><h2>Um retrato das suas movimentações</h2></div>
+            <label>Mês<input type="month" value={month} onChange={(e) => { if (e.target.value) setMonth(e.target.value); }} /></label></div>
+          <div className="metrics"><div className="metric"><span>Receitas registradas</span><strong>{currency(summary.income)}</strong></div>
+            <div className="metric"><span>Despesas registradas</span><strong>{currency(summary.expense)}</strong></div>
+            <div className="metric"><span>Diferença no mês</span><strong>{currency(summary.income - summary.expense)}</strong></div></div>
+          <p>Considera somente receitas e despesas lançadas neste espaço e mês. Não representa saldo bancário, patrimônio ou fatura.</p>
+        </section>}
+        <div className="workspace-grid">
+          <section className="card">
+            <div className="section-title"><div><span className="eyebrow">SEUS REGISTROS</span><h2>{area === 'financas' ? 'Movimentações e tarefas' : 'Planos e tarefas'}</h2></div><span className="tag">{displayed.length} registros</span></div>
+            {!displayed.length && <div className="empty"><span>✳</span><h3>Um bom começo é por aqui.</h3><p>Adicione o primeiro registro para tirar seus planos do papel.</p></div>}
+            {displayed.map((entry) => <article className="entry" key={entry.id}>
+              <div className="entry-main"><span className={`entry-icon ${entry.kind}`}>{entry.kind === 'tarefa' ? '✓' : entry.kind === 'receita' ? '↗' : entry.kind === 'despesa' ? '↘' : '✎'}</span>
+                <div><h3 className={entry.done && entry.kind === 'tarefa' ? 'done' : ''}>{entry.title}</h3>
+                  <p>{kindLabels[entry.kind]}{entry.category ? ` · ${entry.category}` : ''}{entry.entry_date ? ` · ${entry.entry_date.split('-').reverse().join('/')}` : ''}</p>
+                  {entry.details && <p className="entry-details">{entry.details}</p>}</div></div>
+              <div className="entry-actions">{entry.amount_cents && <strong>{entry.kind === 'despesa' ? '−' : '+'}{currency(Number(entry.amount_cents))}</strong>}
+                {canEdit && <div>{entry.kind === 'tarefa' && <button className="link" disabled={busy} onClick={() => toggleEntry(entry)}>{entry.done ? 'Reabrir' : 'Concluir'}</button>}
+                  <button className="link" onClick={() => editEntry(entry)}>Editar</button><button className="link danger" disabled={busy} onClick={() => deleteEntry(entry)}>Excluir</button></div>}</div>
+            </article>)}
+          </section>
+          <section className="card form-card"><span className="eyebrow">{editing ? 'ALTERAR REGISTRO' : 'NOVO REGISTRO'}</span><h2>{editing ? 'Editar' : 'Vamos organizar?'}</h2>
+            {!canEdit ? <p>Seu acesso a este espaço é somente para leitura.</p> : <form className="stack" onSubmit={saveEntry}>
+              <label>Tipo<select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}>
+                {area === 'financas' && <><option value="despesa">Despesa</option><option value="receita">Receita</option></>}
+                <option value="tarefa">Tarefa</option><option value="nota">Nota</option>
+              </select></label>
+              <label>Título<input value={form.title} maxLength="120" onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="Ex.: mercado, visita, reunião…" required /></label>
+              <label>Categoria <span className="muted">opcional</span><input value={form.category} maxLength="80" onChange={(e) => setForm({ ...form, category: e.target.value })} placeholder="Ex.: alimentação" /></label>
+              {(form.kind === 'receita' || form.kind === 'despesa') && <label>Valor em R$<input inputMode="decimal" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder="0,00" required /></label>}
+              <label>Data{form.kind === 'nota' || form.kind === 'tarefa' ? ' (opcional)' : ''}<input type="date" value={form.entry_date} onChange={(e) => setForm({ ...form, entry_date: e.target.value })} /></label>
+              <label>Observações <span className="muted">opcional</span><textarea rows="3" maxLength="4000" value={form.details} onChange={(e) => setForm({ ...form, details: e.target.value })} /></label>
+              <button disabled={busy}>{editing ? 'Salvar alterações' : 'Adicionar registro'}</button>
+              {editing && <button type="button" className="secondary" onClick={() => resetForm()}>Cancelar edição</button>}
+            </form>}</section>
+        </div>
+        <p className="footnote">Esta é uma versão inicial. Importação, recorrências, cartões, aprovações, anexos, investimentos e integrações ainda não estão disponíveis.</p>
+      </>}
+    </main>
+  </div>;
+}
+
+createRoot(document.getElementById('root')).render(<App />);
