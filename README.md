@@ -12,6 +12,8 @@ O convite é criado no aplicativo, **não é enviado por e-mail**: a pessoa deve
 
 O resumo financeiro é apenas a soma dos lançamentos manuais do mês no espaço selecionado. Não é saldo bancário nem patrimônio, não calcula dívidas, contas, cartão ou fatura, e depende dos dados informados. Não lança investimentos, transferências ou pagamentos automaticamente e não fornece recomendações de investimento.
 
+A tendência de despesas compara seis meses terminados no mês selecionado, com valores e variações dos lançamentos carregados. Meses sem registros têm total desconhecido; o mês corrente pode incluir lançamentos futuros já registrados. A janela não está disponível quando o calendário suportado não contém os seis meses necessários. A análise não prevê gastos nem garante que os dados estejam completos. Veja [H21](docs/historias/21-tendencia-despesas.md).
+
 **Ainda não disponíveis na versão padrão:** importação OFX/PDF ou CSV bancário arbitrário, recorrências, bancos/Open Finance, contas e cartões, parcelas, benefícios, investimentos, dívidas, metas, divisão de despesas, vínculos financeiros com projetos, fornecedores, convidados, anexos, aprovações, eventos próprios e Google Calendar. Notas e tarefas genéricas não substituem esses fluxos. O plano completo está na documentação.
 
 A importação básica aceita apenas o formato e os limites apresentados na tela, não o CSV de exportação. Bloqueia duplicatas detectadas, mas pode bloquear gastos legítimos idênticos e não garante unicidade sob gravações concorrentes. Antes de repetir após erro de rede, confira o espaço: o resultado pode ser desconhecido. Veja [H14](docs/historias/14-importacao-csv-basica.md) e [H15](docs/historias/15-calendario-interno.md).

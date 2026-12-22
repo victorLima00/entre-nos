@@ -175,7 +175,7 @@ test('navegação pelo painel para Finanças usa o mesmo carregamento automátic
   const globals = `const { React, useState, useRef, useEffect, areas, localDate, isCalendarDate, pendingDataReady,
     planPendingNavigation, client, financeAccountsEnabled, loadFinanceAccounts, roleLabels, kindLabels,
     totals, currency, entryAmountLabel, financialCents, entriesCsv, InvalidCsvFinancialValue, filterEntries, PendingTasks, CsvImport, FinanceAccounts, AreaOverview, FinancialDateWarning,
-    MonthlyCalendar, CalendarExport, suggestedCategories } = globalThis.__pendingAppTest;`;
+    MonthlyCalendar, CalendarExport, suggestedCategories, ExpenseTrend } = globalThis.__pendingAppTest;`;
   const compiled = await transformWithOxc(`${globals}\n${file.slice(start, end)}\nexport default App;`,
     'App.jsx', { jsx: { runtime: 'classic' } });
   const url = `data:text/javascript;base64,${Buffer.from(compiled.code).toString('base64')}`;
@@ -197,6 +197,7 @@ test('navegação pelo painel para Finanças usa o mesmo carregamento automátic
     const FinanceAccounts = () => null;
     const CsvImport = () => null;
     const FinancialDateWarning = () => null;
+    const ExpenseTrend = () => null;
     const stub = () => null;
     const scope = {
       React: { createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat(Infinity) } }) },
@@ -204,7 +205,7 @@ test('navegação pelo painel para Finanças usa o mesmo carregamento automátic
       useRef: (initial) => refs[refIndex++] ||= { current: initial },
       useEffect: (effect, deps) => {
         const i = effectIndex++;
-        if (i !== 3) return; // Demais efeitos dependem de autenticação ou DOM reais.
+        if (i !== 3 && i !== 6) return; // O relógio usa DOM real; testar também a recuperação de mês vazio.
         if (!effects[i] || deps.some((value, index) => value !== effects[i].deps[index])) {
           effects[i]?.cleanup?.();
           effects[i] = { deps, cleanup: effect() };
@@ -215,13 +216,14 @@ test('navegação pelo painel para Finanças usa o mesmo carregamento automátic
       roleLabels: {}, kindLabels: {}, totals, currency, entryAmountLabel, financialCents,
       entriesCsv, InvalidCsvFinancialValue, filterEntries, PendingTasks, FinanceAccounts, CsvImport, AreaOverview: stub, FinancialDateWarning, MonthlyCalendar: stub,
       CalendarExport: stub, suggestedCategories: { financas: [], trabalho: [], casamento: [], apartamento: [] },
+      ExpenseTrend,
     };
     function render(App) {
       globalThis.__pendingAppTest = scope;
       stateIndex = 0; refIndex = 0; effectIndex = 0;
       return App();
     }
-    return { render, PendingTasks, FinanceAccounts, CsvImport, FinancialDateWarning, reads: () => reads, states };
+    return { render, PendingTasks, FinanceAccounts, CsvImport, FinancialDateWarning, ExpenseTrend, reads: () => reads, states };
   }
   function find(node, predicate) {
     if (!node || typeof node !== 'object') return undefined;
@@ -275,6 +277,30 @@ test('navegação pelo painel para Finanças usa o mesmo carregamento automátic
   amounts.render(() => null);
   const { default: AmountsApp } = await import(`${url}#amounts`);
   tree = amounts.render(AmountsApp);
+  const trendNode = find(tree, (node) => node.type === amounts.ExpenseTrend);
+  assert.equal(trendNode.props.ready, true, 'o relatório recebe somente o estado pronto do contexto atual');
+  assert.equal(trendNode.props.spaceId, 's');
+  const monthInput = find(tree, (node) => node.type === 'input' && node.props.type === 'month');
+  monthInput.props.onChange({ target: { value: '2026-10' } });
+  amounts.states[28] = '2027-01-01';
+  tree = amounts.render(AmountsApp);
+  const afterRollover = find(tree, (node) => node.type === amounts.ExpenseTrend);
+  assert.equal(afterRollover.props.month, '2026-10', 'a virada não altera o mês explicitamente selecionado');
+  assert.equal(afterRollover.props.today, '2027-01-01', 'a data local atualiza o indicador do mês em andamento');
+
+  const recovering = harness({ initialArea: 'financas' });
+  recovering.render(() => null);
+  const { default: RecoveryApp } = await import(`${url}#month-recovery`);
+  recovering.states[21] = '';
+  recovering.states[28] = '';
+  recovering.render(RecoveryApp);
+  assert.equal(recovering.states[21], '', 'relógio inválido mantém mês vazio sem fabricar seleção');
+  recovering.states[28] = '2027-01-01';
+  let recoveryTree = recovering.render(RecoveryApp);
+  assert.equal(recovering.states[21], '2027-01', 'mês vazio recupera-se quando a data local volta a ser válida');
+  recoveryTree = recovering.render(RecoveryApp);
+  const recoveredTrend = find(recoveryTree, (node) => node.type === recovering.ExpenseTrend);
+  assert.equal(recoveredTrend.props.month, '2027-01');
   const text = (node) => typeof node === 'string' || typeof node === 'number' ? String(node)
     : (node?.props?.children || []).map(text).join('');
   const article = (title) => find(tree, (node) => node.type === 'article'

@@ -49,6 +49,8 @@ A exportação manual de tarefas para calendário foi acrescentada às quatro á
 
 A fila transversal reúne tarefas pendentes carregadas das quatro áreas de um espaço e permite localizar o registro escolhido. Foram executados testes locais e um fluxo em navegador com dados fictícios; não há aceite de usuários nem validação do Supabase real. É uma melhoria de navegação sobre recursos de acompanhamento existentes, sem justificativa para alterar a faixa ou afirmar valor percebido. A estimativa permanece **5,0/10**.
 
+A tendência de despesas acrescenta uma série dos seis meses até o mês selecionado, distinguindo lacunas de totais conhecidos. Há testes locais e um exercício em navegador com dados fictícios, mas não houve aceite do usuário; portanto, não há evidência suficiente para alterar a pontuação de análise financeira ou a estimativa global de **5,0/10**.
+
 ## Métrica de evolução e próximos ciclos
 
 Reavaliar a tabela após cada ciclo com evidência por dimensão: teste automatizado, teste de interface, teste de permissão quando aplicável e aceitação dos usuários. Comparar a pontuação com a linha de base sem alterar pesos retroativamente. Acompanhar também taxa de sucesso das tarefas escolhidas, tempo de localização de um lançamento e quantidade de falhas de recuperação em testes; não há medições de uso reais ainda.

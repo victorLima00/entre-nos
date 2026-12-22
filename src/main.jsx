@@ -14,6 +14,7 @@ import MonthlyCalendar from './MonthlyCalendar.jsx';
 import CalendarExport from './CalendarExport.jsx';
 import FinanceAccounts from './FinanceAccounts.jsx';
 import { loadFinanceAccounts } from './financeAccounts.js';
+import ExpenseTrend from './ExpenseTrend.jsx';
 import { clearRecoveryMarker, createRecoveryAuth, recoveryCallback, requestPasswordRecovery } from './passwordRecovery.js';
 import './style.css';
 
@@ -566,6 +567,7 @@ function App() {
             <div className="metric"><span>Diferença no mês</span><strong>{summary.income === null || summary.expense === null ? 'Valor indisponível' : currency(summary.income - summary.expense)}</strong></div></div> :
             <p className="error" role="alert">Não foi possível determinar o mês. Escolha um mês válido.</p>}
           <p>Considera somente receitas e despesas com data válida neste espaço e mês. Não representa saldo bancário, patrimônio ou fatura.</p>
+          <ExpenseTrend entries={areaEntries} spaceId={spaceId} month={month} today={today} ready={entriesReady} />
         </section>}
         {area === 'financas' && canEdit && <CsvImport ref={csvImportRef} existingEntries={entries} spaceId={spaceId} userId={session.user.id} disabled={busy} onImport={importEntries} />}
         {area === 'financas' && financeAccountsEnabled && <FinanceAccounts ref={financeAccountsRef} client={client} spaceId={spaceId} userId={session.user.id} canEdit={canEdit}
